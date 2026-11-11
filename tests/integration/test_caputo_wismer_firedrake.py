@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from math import pi
+
 import numpy as np
 import pytest
 
@@ -17,6 +19,7 @@ from yonderdrake.applications import (  # noqa: E402
     CaputoWismerPML,
     CaputoWismerSource,
     CaputoWismerStepper,
+    ReconstructionConvergenceWarning,
     SensorArray,
     reconstruct_initial_pressure,
     time_reverse_sensor_data,
@@ -118,8 +121,11 @@ def test_caputo_wismer_stepper_advances_conservative_density_model() -> None:
     x, _ = fd.SpatialCoordinate(mesh)
     left = fd.conditional(x <= 0.5, 1.0, 0.0)
     right = 1.0 - left
-    field = fd.Function(space).interpolate(x * (1.0 - x))
-    initial = field.copy(deepcopy=True)
+    # A constant field at rest is an exact solution whatever the density
+    # jump, the two fractional terms and the impedance boundary (which acts
+    # on the velocity), so any coefficient leaking into a zeroth-order term
+    # would move it.
+    field = fd.Function(space).assign(0.7)
     stepper = CaputoWismerStepper(
         field,
         fd.Constant(0.0),
@@ -142,11 +148,69 @@ def test_caputo_wismer_stepper_advances_conservative_density_model() -> None:
             "pc_type": "lu",
         },
     )
-    stepper.advance()
-    assert np.all(np.isfinite(field.dat.data_ro))
+    for _ in range(3):
+        stepper.advance()
+        stepper.t.assign(stepper.t + 0.02)
+    np.testing.assert_allclose(field.dat.data_ro, 0.7, rtol=0.0, atol=1.0e-10)
     assert stepper.solver_stats()["num_fractional_terms"] == 2
-    stepper.reset(initial, t0=0.0)
-    np.testing.assert_allclose(field.dat.data_ro, initial.dat.data_ro)
+    bump = fd.Function(space).interpolate(x * (1.0 - x))
+    stepper.reset(bump, t0=0.0)
+    np.testing.assert_allclose(field.dat.data_ro, bump.dat.data_ro)
+    assert float(stepper.t) == 0.0
+
+
+def test_caputo_wismer_stepper_holds_a_constant_under_an_inhomogeneous_bc() -> None:
+    # A constant field with a matching Dirichlet value, no sources and no
+    # damping is an exact solution. The starting acceleration solve must use
+    # homogenised conditions: with the raw value it starts dt^2 g / 2 off on
+    # the boundary and the field drifts.
+    mesh = fd.UnitSquareMesh(4, 4)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    field = fd.Function(space).assign(1.0)
+    dt = 0.05
+    stepper = CaputoWismerStepper(
+        field,
+        fd.Constant(0.0),
+        fd.Constant(dt),
+        materials=(_material(damping=0.0, wave_speed=1.0),),
+        num_modes=2,
+        bcs=fd.DirichletBC(space, 1.0, "on_boundary"),
+        solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+    )
+    np.testing.assert_allclose(stepper.older.dat.data_ro, 1.0, rtol=0.0, atol=1e-12)
+    for _ in range(5):
+        stepper.advance()
+        stepper.t.assign(stepper.t + dt)
+    np.testing.assert_allclose(field.dat.data_ro, 1.0, rtol=0.0, atol=1e-10)
+    stepper.reset(field)
+    np.testing.assert_allclose(stepper.older.dat.data_ro, 1.0, rtol=0.0, atol=1e-12)
+
+
+def test_caputo_wismer_stepper_accepts_plain_zero_coefficients() -> None:
+    mesh = fd.UnitSquareMesh(2, 2)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    x, _ = fd.SpatialCoordinate(mesh)
+    solver_parameters = {
+        "snes_type": "ksponly",
+        "ksp_type": "preonly",
+        "pc_type": "lu",
+    }
+    fields = []
+    for zero in (0.0, fd.Constant(0.0)):
+        field = fd.Function(space).interpolate(x * (1.0 - x))
+        stepper = CaputoWismerStepper(
+            field,
+            fd.Constant(0.0),
+            fd.Constant(0.02),
+            materials=(_material(damping=zero),),
+            num_modes=2,
+            boundaries=(CaputoWismerImpedanceBoundary(coefficient=zero),),
+            solver_parameters=solver_parameters,
+        )
+        stepper.advance()
+        assert np.all(np.isfinite(field.dat.data_ro))
+        fields.append(field.dat.data_ro.copy())
+    np.testing.assert_allclose(fields[0], fields[1], rtol=0.0, atol=1e-14)
 
 
 def test_caputo_wismer_enforces_sum_of_exponentials_interval() -> None:
@@ -385,6 +449,135 @@ def test_pml_box_profiles_and_validation() -> None:
         )
 
 
+def _standing_wave_problem(subdivisions: int):
+    mesh = fd.UnitSquareMesh(subdivisions, subdivisions)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    x, y = fd.SpatialCoordinate(mesh)
+    initial = fd.Function(space).interpolate(
+        fd.cos(pi * x) + 0.3 * fd.cos(pi * y) * fd.cos(2.0 * pi * x)
+    )
+    zero = fd.Function(space)
+    return space, initial, zero
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"stiffness_theta": 0.0},
+        {"stiffness_theta": 0.25},
+        {"stiffness_theta": 0.5},
+        "pml",
+        "stepper",
+    ],
+    ids=["newmark-0", "newmark-quarter", "newmark-half", "trapezoidal-pml", "stepper"],
+)
+def test_lossless_wave_updates_preserve_amplitude(options) -> None:
+    # A lossless standing wave over two periods must not lose amplitude to the
+    # time discretization; backward Euler lost 18 % here.
+    space, _, zero = _standing_wave_problem(16)
+    x, _ = fd.SpatialCoordinate(space.mesh())
+    initial = fd.Function(space).interpolate(fd.cos(pi * x))
+    materials = (_material(damping=0.0, wave_speed=1.0),)
+    dt, steps_per_period = 0.02, 100
+    if options == "stepper":
+        u = fd.Function(space).assign(initial)
+        stepper = CaputoWismerStepper(
+            u,
+            fd.Constant(0.0),
+            fd.Constant(dt),
+            materials=materials,
+            num_modes=2,
+            solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+        )
+        history = [u.copy(deepcopy=True)]
+        for _ in range(2 * steps_per_period):
+            stepper.advance()
+            stepper.t.assign(stepper.t + dt)
+            history.append(u.copy(deepcopy=True))
+    else:
+        if options == "pml":
+            options = {
+                "pml": CaputoWismerPML(damping=(zero, zero), outer_boundary=False)
+            }
+        model = CaputoWismerModel(
+            space,
+            materials=materials,
+            dt=dt,
+            num_steps=2 * steps_per_period,
+            num_modes=2,
+            **options,
+        )
+        history = model.propagate(initial, record_history=True).field_history
+    norms = [fd.norm(field) for field in history]
+    first = max(norms[: steps_per_period + 1])
+    last = max(norms[steps_per_period:])
+    assert last == pytest.approx(first, rel=1.0e-3)
+
+
+@pytest.mark.parametrize(
+    "options,damping",
+    [
+        pytest.param({"stiffness_theta": 0.25}, 0.0, id="newmark-lossless"),
+        pytest.param({"stiffness_theta": 0.25}, 0.05, id="newmark-lossy"),
+        pytest.param(
+            {
+                "stiffness_theta": 0.25,
+                "boundaries": (CaputoWismerImpedanceBoundary(coefficient=1.0),),
+            },
+            0.0,
+            id="newmark-impedance",
+        ),
+        pytest.param("pml", 0.0, id="trapezoidal-pml-lossless"),
+        pytest.param("pml", 0.05, id="trapezoidal-pml-lossy"),
+        # The stepper evaluates the attenuation at the end of the step, so
+        # only its lossless wave update is second order.
+        pytest.param("stepper", 0.0, id="stepper-lossless"),
+    ],
+)
+def test_wave_updates_are_second_order_in_time(options, damping) -> None:
+    space, initial, zero = _standing_wave_problem(8)
+    materials = (_material(damping=damping, wave_speed=1.0),)
+    final_time = 1.0
+
+    def final_pressure(dt: float):
+        steps = round(final_time / dt)
+        if options == "stepper":
+            u = fd.Function(space).assign(initial)
+            stepper = CaputoWismerStepper(
+                u,
+                fd.Constant(0.0),
+                fd.Constant(dt),
+                materials=materials,
+                num_modes=4,
+                solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+            )
+            for _ in range(steps):
+                stepper.advance()
+                stepper.t.assign(stepper.t + dt)
+            return u
+        model_options = (
+            {"pml": CaputoWismerPML(damping=(zero, zero), outer_boundary=False)}
+            if options == "pml"
+            else options
+        )
+        model = CaputoWismerModel(
+            space,
+            materials=materials,
+            dt=dt,
+            num_steps=steps,
+            num_modes=4,
+            **model_options,
+        )
+        return model.propagate(initial).final_pressure
+
+    reference = final_pressure(1.0 / 320.0)
+    errors = [
+        fd.norm(final_pressure(dt) - reference) for dt in (1.0 / 20.0, 1.0 / 40.0)
+    ]
+    rate = np.log2(errors[0] / errors[1])
+    assert rate > 1.7
+
+
 def test_pml_suppresses_the_returning_boundary_wave() -> None:
     mesh = fd.UnitSquareMesh(24, 24)
     space = fd.FunctionSpace(mesh, "CG", 1)
@@ -449,8 +642,49 @@ def test_volume_boundary_and_array_sources_drive_the_model() -> None:
     )
     result = model.propagate(fd.Function(space), record_history=True)
     assert len(result.field_history) == 4
-    assert np.linalg.norm(result.final_pressure.dat.data_ro) > 0.0
-    assert np.all(np.isfinite(result.final_pressure.dat.data_ro))
+    # From rest the response is linear in the sources: each source type
+    # drives the field on its own and the three responses superpose, so a
+    # dropped, doubled or sign-flipped source term shows up here.
+    responses = []
+    for source in model.sources:
+        single = CaputoWismerModel(
+            space,
+            materials=(_material(damping=0.0),),
+            dt=0.02,
+            num_steps=3,
+            sources=(source,),
+        )
+        response = np.asarray(
+            single.propagate(fd.Function(space)).final_pressure.dat.data_ro
+        )
+        assert np.linalg.norm(response) > 1.0e-6
+        responses.append(response)
+    np.testing.assert_allclose(
+        np.asarray(result.final_pressure.dat.data_ro),
+        sum(responses),
+        rtol=1.0e-10,
+        atol=1.0e-12,
+    )
+    # Superposition cannot see a mis-scaled source. A uniform volume source
+    # with a constant signal f on a reflecting domain gives the exact
+    # spatially uniform solution u = rho c^2 f t^2 / 2, which the trapezoidal
+    # update reproduces exactly (measured to 1e-16).
+    for density, speed in ((1.0, 1.0), (2.0, 1.5)):
+        uniform = CaputoWismerModel(
+            space,
+            materials=(_material(damping=0.0, density=density, wave_speed=speed),),
+            dt=0.02,
+            num_steps=4,
+            sources=(
+                CaputoWismerSource.volume(fd.Constant(1.0), np.full(5, 3.0)),
+            ),
+        )
+        final = uniform.propagate(fd.Function(space)).final_pressure
+        np.testing.assert_allclose(
+            final.dat.data_ro,
+            density * speed**2 * 3.0 * 0.08**2 / 2.0,
+            rtol=1.0e-12,
+        )
 
 
 def test_affine_source_model_retains_exact_initial_pressure_adjoint() -> None:
@@ -518,7 +752,10 @@ def test_reversed_attenuation_is_filtered_and_has_exact_adjoint() -> None:
     assert observed == pytest.approx(expected, rel=3.0e-10, abs=3.0e-10)
 
 
-def test_time_reversal_returns_finite_nonzero_images() -> None:
+def test_lossless_time_reversal_is_the_adjoint_of_a_lossless_model() -> None:
+    # Time reversal applies the modified model's adjoint to the trapezoid
+    # weighted traces, so on a model without attenuation it must agree with
+    # method="adjoint" up to round-off.
     mesh = fd.UnitSquareMesh(4, 4)
     space = fd.FunctionSpace(mesh, "CG", 1)
     x, y = fd.SpatialCoordinate(mesh)
@@ -534,20 +771,17 @@ def test_time_reversal_returns_finite_nonzero_images() -> None:
         num_modes=3,
         sensors=sensors,
         boundaries=(CaputoWismerImpedanceBoundary(coefficient=1.0),),
+        attenuation="none",
     )
     data = model.propagate(truth).sensor_data
-    lossless = time_reverse_sensor_data(model, data, compensate_attenuation=False)
-    compensated = reconstruct_initial_pressure(
-        model,
-        data,
-        method="time_reversal",
-        filter_length=0.1,
-        positivity=False,
+    reversed_image = time_reverse_sensor_data(model, data, compensate_attenuation=False)
+    adjoint_image = reconstruct_initial_pressure(model, data, method="adjoint")
+    np.testing.assert_allclose(
+        reversed_image.dat.data_ro,
+        adjoint_image.dat.data_ro,
+        rtol=1.0e-12,
+        atol=1.0e-14 * np.max(np.abs(adjoint_image.dat.data_ro)),
     )
-    for image in (lossless, compensated):
-        assert np.all(np.isfinite(image.dat.data_ro))
-        assert np.linalg.norm(image.dat.data_ro) > 0.0
-    assert not np.allclose(lossless.dat.data_ro, compensated.dat.data_ro)
 
 
 def test_iterative_objective_gradient_passes_taylor_test_with_pml() -> None:
@@ -714,25 +948,33 @@ def test_reconstruction_entry_points_cover_adjoint_and_time_reversal_controls() 
         )
 
 
-def test_filtered_reverse_model_propagates_without_a_pml() -> None:
+def test_unconverged_reconstruction_returns_last_iterate_with_warning() -> None:
     mesh = fd.UnitSquareMesh(2, 2)
     space = fd.FunctionSpace(mesh, "CG", 1)
     x, y = fd.SpatialCoordinate(mesh)
-    initial = fd.Function(space).interpolate(x * (1.0 - x) * y * (1.0 - y))
+    sensors = SensorArray.ring(space, 3, 0.25, width=0.2, center=(0.5, 0.5))
+    truth = fd.Function(space).interpolate(x * (1.0 - x) * y * (1.0 - y))
     model = CaputoWismerModel(
         space,
-        materials=(_material(damping=0.01),),
-        dt=0.02,
-        num_steps=2,
+        materials=(_material(damping=0.015),),
+        dt=0.03,
+        num_steps=3,
         num_modes=2,
-        attenuation="reversed",
-        attenuation_filter_length=0.1,
-        attenuation_filter_order=2,
-        stiffness_theta=1.0,
+        sensors=sensors,
     )
-    result = model.propagate(initial)
-    assert np.all(np.isfinite(result.final_pressure.dat.data_ro))
-    assert np.linalg.norm(result.final_pressure.dat.data_ro) > 0.0
+    data = model.propagate(truth).sensor_data
+    problem = CaputoWismerInverseProblem(model, data, regularization=1.0e-8)
+    status = problem.solve(max_iterations=1, tolerance=1.0e-14)
+    assert not status.converged
+    with pytest.warns(ReconstructionConvergenceWarning, match="1 iterations"):
+        pressure = reconstruct_initial_pressure(
+            model,
+            data,
+            regularization=1.0e-8,
+            max_iterations=1,
+            tolerance=1.0e-14,
+        )
+    assert np.allclose(pressure.dat.data_ro, status.pressure.dat.data_ro)
 
 
 def test_source_validation_rejects_inconsistent_signals_and_spaces() -> None:

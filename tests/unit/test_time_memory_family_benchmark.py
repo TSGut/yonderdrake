@@ -67,6 +67,8 @@ def test_cost_matched_benchmark_tunes_family_specific_controls() -> None:
 
 
 def test_cost_matched_reference_is_a_long_fixed_mode_run() -> None:
+    # Deliberate configuration pin: the published benchmark figures were
+    # produced with this reference run, so changing it must be a conscious act.
     families = _candidate_families(
         baseline_modes=DEFAULT_BASELINE_MODES,
         step_size=DEFAULT_STEP_SIZE,

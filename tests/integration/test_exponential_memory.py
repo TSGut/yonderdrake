@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import warnings
 from math import exp
 
 import numpy as np
@@ -11,12 +12,17 @@ import pytest
 fd = pytest.importorskip("firedrake")
 
 from yonderdrake import (  # noqa: E402
+    AlikhanovL21Sigma,
     AuxiliaryODE,
     BirkSong,
     CaputoDerivative,
     CaputoFabrizioOperator,
     ExponentialMemory,
     ExponentialMemoryCompatibilityWarning,
+    FastObliviousCQ,
+    FullHistory,
+    LubichCQ,
+    SineDiffusive,
     TimeMemoryStepper,
 )
 
@@ -236,6 +242,68 @@ def test_api_rejects_misrouting_and_mutable_rate() -> None:
     ordinary = fd.inner(u, test) * fd.dx
     with pytest.raises(ValueError, match="time-memory marker"):
         TimeMemoryStepper(ordinary, None, time, dt, u)
+
+
+@pytest.mark.verification
+def test_initial_compatibility_warning_can_be_suppressed() -> None:
+    mesh = fd.UnitIntervalMesh(1)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    u = fd.Function(space)
+    test = fd.TestFunction(space)
+    residual = fd.inner(ExponentialMemory(u, 1.0), test) * fd.dx
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ExponentialMemoryCompatibilityWarning)
+        TimeMemoryStepper(
+            residual,
+            None,
+            fd.Constant(0.0),
+            fd.Constant(0.1),
+            u,
+            warn_initial_compatibility=False,
+        )
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize(
+    "representation",
+    [
+        pytest.param(FullHistory(), id="full-history"),
+        pytest.param(LubichCQ(), id="lubich-cq"),
+        pytest.param(AlikhanovL21Sigma(), id="alikhanov"),
+        pytest.param(FastObliviousCQ(num_levels=2), id="fast-cq"),
+        pytest.param(SineDiffusive(2), id="sine-diffusive"),
+    ],
+)
+def test_exponential_memory_rejects_non_recurrence_representations(
+    representation,
+) -> None:
+    mesh = fd.UnitIntervalMesh(1)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    u = fd.Function(space)
+    test = fd.TestFunction(space)
+    residual = (
+        fd.inner(CaputoDerivative(u, 0.5), test)
+        + fd.inner(ExponentialMemory(u, 1.0), test)
+    ) * fd.dx
+    with pytest.raises(NotImplementedError, match="cannot be combined"):
+        TimeMemoryStepper(
+            residual,
+            representation,
+            fd.Constant(0.0),
+            fd.Constant(0.1),
+            u,
+        )
+
+
+@pytest.mark.verification
+def test_fractional_markers_require_a_representation() -> None:
+    mesh = fd.UnitIntervalMesh(1)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    u = fd.Function(space)
+    test = fd.TestFunction(space)
+    residual = fd.inner(CaputoDerivative(u, 0.5), test) * fd.dx
+    with pytest.raises(TypeError, match="representation is required"):
+        TimeMemoryStepper(residual, None, fd.Constant(0.0), fd.Constant(0.1), u)
 
 
 @pytest.mark.verification

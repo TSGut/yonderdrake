@@ -378,9 +378,11 @@ def fast_cq_power_solution_error(
 
 @pytest.mark.verification
 def test_power_solution_converges_in_timestep() -> None:
+    # Documented L1 order 2 - alpha (2^1.45 = 2.73); measured ratio 2.64
+    # and fine error 7.0e-3.
     coarse = power_solution_error(0.1)
     fine = power_solution_error(0.05)
-    assert fine < coarse
+    assert 2.4 < coarse / fine < 3.0
     assert fine < 1.0e-2
 
 
@@ -487,12 +489,38 @@ def test_alikhanov_is_second_order_at_the_offset_state_and_time() -> None:
     assert fine < 2.0e-3
 
 
+def l1_singular_power_solution_error(step_size: float) -> float:
+    alpha = power = 0.55
+    mesh = fd.UnitIntervalMesh(1)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    u = fd.Function(space).assign(0.0)
+    test = fd.TestFunction(space)
+    time = fd.Constant(0.0)
+    dt = fd.Constant(step_size)
+    coefficient = gamma(power + 1.0) / gamma(power + 1.0 - alpha)
+    source = coefficient * time ** (power - alpha) + time**power
+    residual = (
+        fd.inner(CaputoDerivative(u, alpha), test)
+        + fd.inner(u, test)
+        - fd.inner(source, test)
+    ) * fd.dx
+    stepper = TimeMemoryStepper(residual, FullHistory(), time, dt, u)
+    for _ in range(round(1.0 / step_size)):
+        stepper.advance()
+        time.assign(time + dt)
+    return abs(float(u.dat.data_ro[0]) - 1.0)
+
+
 @pytest.mark.verification
 def test_alikhanov_weakly_singular_power_converges() -> None:
+    # First order on the t^alpha singularity (measured ratio 1.94, fine
+    # error 5.6e-4) and, as documented, more accurate than L1 there: the
+    # measured error ratio to L1 is 0.29.
     coarse = alikhanov_power_solution_error(0.05, alpha=0.55, power=0.55)
     fine = alikhanov_power_solution_error(0.025, alpha=0.55, power=0.55)
-    assert fine < coarse
-    assert fine < 2.0e-2
+    assert 1.7 < coarse / fine < 2.4
+    assert fine < 1.7e-3
+    assert fine < 0.5 * l1_singular_power_solution_error(0.025)
 
 
 @pytest.mark.verification
@@ -567,10 +595,31 @@ def test_alikhanov_checkpoint_round_trip() -> None:
         time.assign(time + dt)
     checkpoint = copy.deepcopy(stepper.checkpoint_state())
     saved = u.copy(deepcopy=True)
+
+    twin_u = fd.Function(space).assign(9.0)
+    twin_time = fd.Constant(0.0)
+    twin_residual = (
+        fd.inner(CaputoDerivative(twin_u, 0.6), test) + fd.inner(twin_u, test)
+    ) * fd.dx
+    twin = TimeMemoryStepper(
+        twin_residual,
+        AlikhanovL21Sigma(),
+        twin_time,
+        dt,
+        twin_u,
+    )
+    twin.restore_checkpoint(checkpoint)
+    for _ in range(2):
+        stepper.advance()
+        twin.advance()
+        time.assign(time + dt)
+        twin_time.assign(twin_time + dt)
+    assert fd.norm(twin_u - u) < 2.0e-11
+
     stepper.reset(4.0, t0=0.0)
     stepper.restore_checkpoint(checkpoint)
     assert fd.norm(u - saved) < 2.0e-12
-    stepper.advance()
+    assert float(time) == pytest.approx(0.15)
 
 
 @pytest.mark.verification
@@ -583,10 +632,12 @@ def test_fast_oblivious_cq_has_bdf1_smooth_convergence() -> None:
 
 @pytest.mark.verification
 def test_fast_oblivious_cq_weakly_singular_power_converges() -> None:
+    # First order on the t^alpha singularity: measured ratio 2.00 and fine
+    # error 3.1e-3.
     coarse = fast_cq_power_solution_error(0.05, alpha=0.55, power=0.55)
     fine = fast_cq_power_solution_error(0.025, alpha=0.55, power=0.55)
-    assert fine < coarse
-    assert fine < 8.0e-2
+    assert 1.7 < coarse / fine < 2.4
+    assert fine < 1.0e-2
 
 
 @pytest.mark.verification
@@ -708,7 +759,8 @@ def test_fast_oblivious_cq_riemann_liouville_trace() -> None:
     caputo.advance()
     riemann.advance()
     assert float(caputo_u.dat.data_ro[0]) == pytest.approx(1.0)
-    assert float(riemann_u.dat.data_ro[0]) == pytest.approx(0.6)
+    # The exact initial trace h^-a / Gamma(1-a) cancels the h^-a CQ scale.
+    assert float(riemann_u.dat.data_ro[0]) == pytest.approx(1.0 - 1.0 / gamma(0.4))
 
 
 @pytest.mark.verification
@@ -737,11 +789,18 @@ def test_direct_methods_reset_and_reject_nonuniform_checkpoints() -> None:
         for _ in range(2):
             stepper.advance()
             time.assign(time + dt)
-        malformed = copy.deepcopy(stepper.checkpoint_state())
+        committed = copy.deepcopy(stepper.checkpoint_state())
+        committed_u = u.copy(deepcopy=True)
+        malformed = copy.deepcopy(committed)
         malformed["times"][-1] = 0.11
         malformed["time"] = 0.11
+        malformed["u"] = [42.0 for _ in malformed["u"]]
         with pytest.raises(ValueError, match="not uniform"):
             stepper.restore_checkpoint(malformed)
+        assert fd.norm(u - committed_u) == 0.0
+        assert float(time) == pytest.approx(0.1)
+        assert stepper.checkpoint_state() == committed
+        stepper.advance()
 
         stepper.reset(2.0, t0=0.0)
         empty = copy.deepcopy(stepper.checkpoint_state())
@@ -767,7 +826,7 @@ def test_lubich_cq_riemann_liouville_trace_and_fast_cq_rollback() -> None:
         u,
     )
     lubich.advance()
-    assert float(u.dat.data_ro[0]) == pytest.approx(0.6)
+    assert float(u.dat.data_ro[0]) == pytest.approx(1.0 - 1.0 / gamma(0.4))
 
     fast_u = fd.Function(space).assign(1.0)
     fast_time = fd.Constant(0.0)
@@ -868,6 +927,69 @@ def test_checkpoint_file_restart_four_ranks(tmp_path: Path) -> None:
         checkpoint_path(tmp_path, fd.COMM_WORLD, "full-history-four.h5"),
         fd.COMM_WORLD,
     )
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize(
+    "representation",
+    [
+        pytest.param(FullHistory(), id="full-history"),
+        pytest.param(LubichCQ(), id="lubich-bdf2"),
+        pytest.param(AlikhanovL21Sigma(), id="alikhanov"),
+        pytest.param(
+            FastObliviousCQ(num_levels=4, nodes_per_level=4, direct_steps=6),
+            id="fast-cq",
+        ),
+    ],
+)
+def test_direct_methods_step_vector_fields_componentwise(representation) -> None:
+    # The relaxation is linear, so each vector component must follow the
+    # scalar run from its own initial value, and a restart must continue it.
+    initial = (1.0, -0.4)
+    mesh = fd.UnitIntervalMesh(3)
+    dt = fd.Constant(0.05)
+
+    def build(space, start, initial_value):
+        u = fd.Function(space)
+        if isinstance(initial_value, float):
+            u.assign(initial_value)
+        else:
+            u.interpolate(fd.as_vector(initial_value))
+        test = fd.TestFunction(space)
+        time = fd.Constant(start)
+        residual = (
+            fd.inner(CaputoDerivative(u, 0.6), test) + fd.inner(u, test)
+        ) * fd.dx
+        return u, time, TimeMemoryStepper(residual, representation, time, dt, u)
+
+    vector_space = fd.VectorFunctionSpace(mesh, "CG", 1, dim=2)
+    scalar_space = fd.FunctionSpace(mesh, "CG", 1)
+    u, time, stepper = build(vector_space, 0.0, initial)
+    scalars = [build(scalar_space, 0.0, value) for value in initial]
+    for _ in range(3):
+        stepper.advance()
+        time.assign(time + dt)
+        for _, scalar_time, scalar in scalars:
+            scalar.advance()
+            scalar_time.assign(scalar_time + dt)
+    for component, (scalar_u, _, _) in enumerate(scalars):
+        np.testing.assert_allclose(
+            u.dat.data_ro[:, component],
+            scalar_u.dat.data_ro,
+            atol=2.0e-11,
+        )
+    assert abs(float(u.dat.data_ro[0, 0]) - 1.0) > 0.1
+
+    state = copy.deepcopy(stepper.checkpoint_state())
+    target_u, target_time, target = build(vector_space, 0.0, (9.0, 9.0))
+    target.restore_checkpoint(state)
+    np.testing.assert_allclose(target_u.dat.data_ro, u.dat.data_ro)
+    for _ in range(2):
+        stepper.advance()
+        target.advance()
+        time.assign(time + dt)
+        target_time.assign(target_time + dt)
+    np.testing.assert_allclose(target_u.dat.data_ro, u.dat.data_ro, atol=2.0e-11)
 
 
 @pytest.mark.verification

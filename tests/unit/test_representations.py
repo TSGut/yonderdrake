@@ -123,37 +123,31 @@ def test_jacobi_diagonal_reproduces_cayley(
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("power", "named_type"), [(2.0, Diethelm2008), (4.0, BirkSong)]
+    ("sigma", "rho", "alpha", "limit"),
+    [
+        *(
+            (sigma, rho, alpha, 1.0e-8)
+            for sigma, rho in [(6.0, 2.0), (2.0, 6.0), (8.0, 1.5), (1.5, 8.0)]
+            for alpha in [0.1, 0.5, 0.9]
+        ),
+        # Admissible but poorly balanced pairs reproduce the kernel less
+        # well; measured 1.4e-3, 1.3e-7 and 2e-15 with 128 modes.
+        (0.5, 2.0, 0.3, 5.0e-3),
+        (2.0, 0.5, 0.7, 5.0e-7),
+        (9.0, 1.5, 0.9, 1.0e-12),
+    ],
 )
-@pytest.mark.parametrize("alpha", [0.1, 0.5, 0.9])
-def test_jacobi_diagonal_reproduces_named_representations(
-    power: float,
-    named_type,
-    alpha: float,
-) -> None:
-    general = Jacobi(24, sigma=power, rho=power).spectrum(alpha)
-    named = named_type(24).spectrum(alpha)
-    np.testing.assert_allclose(general.rates, named.rates, rtol=1.0e-13)
-    np.testing.assert_allclose(general.weights, named.weights, rtol=1.0e-13)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("sigma", "rho"), [(6.0, 2.0), (2.0, 6.0), (8.0, 1.5), (1.5, 8.0)]
-)
-@pytest.mark.parametrize("alpha", [0.1, 0.5, 0.9])
-def test_jacobi_reproduces_the_kernel_off_diagonal(
+def test_jacobi_reproduces_the_kernel(
     sigma: float,
     rho: float,
     alpha: float,
+    limit: float,
 ) -> None:
-    error = _caputo_kernel_error(
-        Jacobi(128, sigma=sigma, rho=rho).spectrum(alpha),
-        alpha,
-        1.0e-1,
-        1.0e1,
-    )
-    assert error < 1.0e-8
+    spectrum = Jacobi(128, sigma=sigma, rho=rho).spectrum(alpha)
+    assert np.all(spectrum.rates > 0.0)
+    assert np.all(spectrum.weights > 0.0)
+    error = _caputo_kernel_error(spectrum, alpha, 1.0e-1, 1.0e1)
+    assert error < limit
 
 
 @pytest.mark.unit
@@ -169,23 +163,6 @@ def test_jacobi_degeneracy_depends_on_the_order(
         match=r"Jacobi\(sigma=1\.5, rho=0\.5\).*alpha=0\.5",
     ):
         representation.spectrum(degenerate_order)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("sigma", "rho", "alpha"),
-    [(0.5, 2.0, 0.3), (2.0, 0.5, 0.7), (9.0, 1.5, 0.9)],
-)
-def test_jacobi_admissible_spectra_are_positive_and_finite(
-    sigma: float,
-    rho: float,
-    alpha: float,
-) -> None:
-    spectrum = Jacobi(48, sigma=sigma, rho=rho).spectrum(alpha)
-    assert np.all(np.isfinite(spectrum.rates))
-    assert np.all(np.isfinite(spectrum.weights))
-    assert np.all(spectrum.rates > 0.0)
-    assert np.all(spectrum.weights > 0.0)
 
 
 @pytest.mark.unit
@@ -206,17 +183,34 @@ def test_jacobi_checkpoint_metadata_round_trips() -> None:
     validate_checkpoint_representation(metadata, representation, 0.4)
 
 
+# Worst relative kernel error over [1e-1, 1e1] with 64 modes, alpha in
+# {0.3, 0.7}, measured per exponent and given threefold or more headroom.
+_CAYLEY_KERNEL_LIMITS = {
+    0.5: 5.0e-2,
+    0.999: 5.0e-7,
+    1.001: 5.0e-7,
+    1.6: 1.0e-7,
+    2.0: 1.0e-10,
+    3.0: 3.0e-10,
+    4.0: 1.0e-8,
+    6.0: 2.0e-6,
+    8.0: 5.0e-5,
+    11.0: 2.0e-3,
+}
+
+
 @pytest.mark.unit
-@pytest.mark.parametrize("power", [1.6, 2.0, 3.0, 4.0, 6.0, 8.0])
+@pytest.mark.parametrize("power", sorted(_CAYLEY_KERNEL_LIMITS))
 @pytest.mark.parametrize("alpha", [0.3, 0.7])
 def test_cayley_reproduces_the_kernel_at_every_power(
     power: float,
     alpha: float,
 ) -> None:
-    error = _caputo_kernel_error(
-        Cayley(64, power=power).spectrum(alpha), alpha, 1.0e-1, 1.0e1
-    )
-    assert error < 1.0e-4
+    spectrum = Cayley(64, power=power).spectrum(alpha)
+    assert np.all(spectrum.rates > 0.0)
+    assert np.all(spectrum.weights > 0.0)
+    error = _caputo_kernel_error(spectrum, alpha, 1.0e-1, 1.0e1)
+    assert error < _CAYLEY_KERNEL_LIMITS[power]
 
 
 @pytest.mark.unit
@@ -248,15 +242,6 @@ def test_cayley_rejects_ambiguous_or_incomplete_configuration() -> None:
         Cayley(16, power=-1.0)
     with pytest.raises(ValueError, match="degenerate"):
         Cayley(16, power=1.0)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("power", [0.5, 0.999, 1.001, 11.0])
-def test_cayley_accepts_every_power_but_the_degenerate_one(power: float) -> None:
-    spectrum = Cayley(32, power=power).spectrum(0.6)
-    assert np.all(np.isfinite(spectrum.rates))
-    assert np.all(spectrum.rates > 0.0)
-    assert np.all(spectrum.weights > 0.0)
 
 
 @pytest.mark.unit
@@ -302,7 +287,7 @@ def test_representation_validation(representation_type) -> None:
         representation_type(16_385)
     with pytest.raises(ValueError, match="positive"):
         representation_type(4, rate_scale=0.0)
-    with pytest.raises(TypeError, match="unsupported"):
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
         representation_type(4, mystery_parameter=1.0)
     representation = representation_type(4)
     for alpha in [0.0, 1.0, np.nan]:

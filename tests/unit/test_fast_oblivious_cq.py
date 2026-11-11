@@ -15,28 +15,76 @@ from yonderdrake.time.representations import (
 )
 
 
+def _bdf1_weight(alpha: float, step_size: float, age: int) -> float:
+    return step_size ** (-alpha) * exp(
+        lgamma(age + 1.0 - alpha) - lgamma(1.0 - alpha) - lgamma(age + 1.0)
+    )
+
+
+def _served_ages(representation: FastObliviousCQ, steps: int) -> dict[int, set[int]]:
+    """Replay the dyadic walk of ``past_action`` and record each level's ages."""
+    served: dict[int, set[int]] = {}
+    for step in range(1, steps + 1):
+        end = max(0, step - representation.direct_steps)
+        while end:
+            aligned_size = end & -end
+            age = step - end
+            age_size = 1 << (max(age // 2, 1).bit_length() - 1)
+            size = min(aligned_size, age_size)
+            level = size.bit_length() - 1
+            # The block holds resolvent powers age + 1 through age + size.
+            served.setdefault(level, set()).update(range(age + 1, age + size + 1))
+            end -= size
+    return served
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("direct_steps", [6, 20, 37])
+def test_contour_ages_bracket_the_dyadic_walk(direct_steps: int) -> None:
+    representation = FastObliviousCQ(num_levels=9, direct_steps=direct_steps)
+    served = _served_ages(representation, 2**8 + direct_steps)
+    assert set(served) >= set(range(6))
+    for level, ages in served.items():
+        youngest, oldest = representation.contour_ages(level)
+        assert youngest <= min(ages)
+        assert max(ages) <= oldest
+    # The two bounds are attained, not merely safe.
+    assert min(served[0]) == representation.contour_ages(0)[0]
+    assert max(served[5]) == representation.contour_ages(5)[1]
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("alpha", [0.1, 0.5, 0.9])
-@pytest.mark.parametrize("level", [0, 5, 9])
-def test_talbot_contour_matches_high_precision_bdf1_weight(
+@pytest.mark.parametrize(
+    ("target_error", "direct_steps"),
+    [(1.0e-3, 20), (1.0e-6, 6), (1.0e-6, 20), (1.0e-6, 64), (1.0e-8, 20)],
+)
+def test_talbot_contour_meets_target_on_every_level(
     alpha: float,
-    level: int,
+    target_error: float,
+    direct_steps: int,
 ) -> None:
     step_size = 0.01
     representation = FastObliviousCQ(
-        num_levels=10,
-        nodes_per_level=15,
-        direct_steps=20,
+        target_error=target_error,
+        num_levels=11,
+        direct_steps=direct_steps,
     )
-    spectrum = representation.contour_spectrum(alpha, step_size, level)
-    scale = max((representation.direct_steps + 1) // 2, 2**level)
-    for age in (2 * scale, 4 * scale - 1):
+    for level in range(representation.num_levels):
+        youngest, oldest = representation.contour_ages(level)
+        spectrum = representation.contour_spectrum(alpha, step_size, level)
+        assert spectrum.metadata["youngest_age"] == youngest
+        assert spectrum.metadata["oldest_age"] == oldest
         resolvent = 1.0 / (1.0 - step_size * spectrum.rates)
-        observed = float(np.sum(spectrum.weights * np.power(resolvent, age + 1)).real)
-        expected = step_size ** (-alpha) * exp(
-            lgamma(age + 1.0 - alpha) - lgamma(1.0 - alpha) - lgamma(age + 1.0)
+        exponents = np.unique(
+            np.round(np.geomspace(youngest, oldest, 24)).astype(int)
         )
-        assert observed == pytest.approx(expected, rel=4.0e-8)
+        for exponent in exponents:
+            observed = float(
+                np.sum(spectrum.weights * np.power(resolvent, exponent)).real
+            )
+            expected = _bdf1_weight(alpha, step_size, int(exponent) - 1)
+            assert observed == pytest.approx(expected, rel=target_error)
 
 
 @pytest.mark.unit
@@ -199,10 +247,32 @@ def test_fast_cq_configuration_and_checkpoint_metadata() -> None:
         target_error=1.0e-6,
         num_levels=8,
     )
-    assert representation.nodes_per_level == 15
+    assert representation.nodes_per_level == 16
     assert representation.max_steps == 255
     metadata = representation.describe(0.6)
     validate_checkpoint_representation(metadata, representation, 0.6)
+    # A checkpoint written by an earlier contour must not restore silently.
+    stale = {
+        key: value
+        for key, value in metadata.items()
+        if not key.startswith("contour_")
+    }
+    with pytest.raises(ValueError, match="incomplete"):
+        validate_checkpoint_representation(stale, representation, 0.6)
+
+
+@pytest.mark.unit
+def test_fast_cq_default_nodes_track_target_and_direct_steps() -> None:
+    # The defaults are proven adequate by the contour test above; here only
+    # the direction of the sizing matters: tighter targets and shorter
+    # direct ranges (tail truncation at the youngest age) need more nodes.
+    loose = FastObliviousCQ(target_error=1.0e-2).nodes_per_level
+    tight = FastObliviousCQ(target_error=1.0e-8).nodes_per_level
+    assert 4 <= loose < tight <= 64
+    short = FastObliviousCQ(target_error=1.0e-6, direct_steps=6).nodes_per_level
+    long = FastObliviousCQ(target_error=1.0e-6, direct_steps=64).nodes_per_level
+    assert long < short
+    assert FastObliviousCQ(target_error=1.0e-8, direct_steps=6).nodes_per_level > short
 
 
 @pytest.mark.unit
@@ -210,6 +280,7 @@ def test_fast_cq_configuration_and_checkpoint_metadata() -> None:
     ("parameters", "error", "message"),
     [
         ({"target_error": 1.0}, ValueError, "target_error"),
+        ({"target_error": 1.0e-9}, ValueError, "float64"),
         ({"target_error": np.nan}, ValueError, "target_error"),
         ({"num_levels": 0}, ValueError, "num_levels"),
         ({"num_levels": True}, TypeError, "num_levels"),

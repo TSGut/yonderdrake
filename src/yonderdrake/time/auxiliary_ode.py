@@ -8,7 +8,12 @@ from typing import Any
 import numpy as np
 
 from yonderdrake._firedrake import require_real_float64_petsc
-from yonderdrake.time._stepper_lifecycle import StepperLifecycle
+from yonderdrake.time._stepper_lifecycle import (
+    _CONTINUOUS_LAGRANGE,
+    StepperLifecycle,
+    read_marker_parameter,
+    riemann_liouville_trace_scale,
+)
 from yonderdrake.time.checkpointing import (
     load_checkpoint_file,
     save_checkpoint_file,
@@ -74,7 +79,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
                 "AuxiliaryODE supports scalar physical fields only"
             )
         space = u.function_space()
-        if space.ufl_element().family() != "Lagrange":
+        if space.ufl_element().family() not in _CONTINUOUS_LAGRANGE:
             raise NotImplementedError(
                 "AuxiliaryODE supports continuous Lagrange spaces only"
             )
@@ -114,10 +119,14 @@ class AuxiliaryODEStepper(StepperLifecycle):
             term_representation = representation
         self._term_representation = term_representation
         self.spectrum = self._term_representation.spectrum(self.parameter)
-        if is_exponential:
-            self.decay_rate = self.parameter
+        # Fixed for the stepper's lifetime, and describe() rebuilds the
+        # spectrum for every call.
+        self._representation_description = self._term_representation.describe(
+            self.parameter
+        )
         self._solver_parameters = dict(solver_parameters or {})
         self._lower_limit = self._read_time()
+        self._expected_time: float | None = self._lower_limit
 
         if u0 is not None:
             self.u.assign(u0)
@@ -242,32 +251,13 @@ class AuxiliaryODEStepper(StepperLifecycle):
         self._reset_solver_counters()
 
     def _read_parameter(self) -> float:
-        try:
-            value = float(self._parameter_operand)
-        except (TypeError, ValueError) as error:
-            name = (
-                "decay_rate"
-                if self._operator_kind == "exponential_memory"
-                else "alpha"
-            )
-            raise TypeError(f"{name} must be a real scalar") from error
-        if self._operator_kind == "exponential_memory":
-            if not isfinite(value) or value <= 0.0:
-                raise ValueError("decay_rate must be finite and positive")
-            return value
-        if not isfinite(value) or not 0.0 < value < 1.0:
-            raise ValueError("alpha must satisfy 0 < alpha < 1")
-        return value
+        return read_marker_parameter(self._parameter_operand, self._operator_kind)
 
     def _update_initial_trace(self, step_size: float) -> None:
         if self._operator_kind != "riemann_liouville":
             return
         elapsed = self._read_time() + step_size - self._lower_limit
-        if not isfinite(elapsed) or elapsed <= 0.0:
-            raise ValueError(
-                "Riemann-Liouville evaluation time must exceed its lower limit"
-            )
-        scale = elapsed ** (-self.parameter) / gamma(1.0 - self.parameter)
+        scale = riemann_liouville_trace_scale(elapsed, self.parameter)
         self._initial_trace_term.assign(scale * self._initial)
 
     def _build_solver(self) -> None:
@@ -295,15 +285,12 @@ class AuxiliaryODEStepper(StepperLifecycle):
                 "changing a time-memory parameter after construction is "
                 "unsupported; rebuild the stepper"
             )
+        current = self._require_expected_time(self._expected_time)
         self._last_step_size = self._read_step_size()
         validate_recurrence_interval(
             self.spectrum,
             self._last_step_size,
-            final_time=(
-                self._read_time()
-                + self._last_step_size
-                - self._lower_limit
-            ),
+            final_time=current + self._last_step_size - self._lower_limit,
         )
         if self.spectrum.metadata.get("representation") == "SumOfExponentials":
             arguments = self.spectrum.rates * self._last_step_size
@@ -335,6 +322,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
         state_subfunctions = self._state.subfunctions
         self.u.assign(state_subfunctions[0])
         self._previous.assign(self.u)
+        self._expected_time = current + self._last_step_size
         for old_mode, new_mode in zip(
             self._previous_modes,
             state_subfunctions[1:],
@@ -377,6 +365,8 @@ class AuxiliaryODEStepper(StepperLifecycle):
         }
 
     def reset(self, u0: Any, t0: Any = None) -> None:
+        if t0 is not None:
+            self._require_assignable_time("t")
         self.u.assign(u0)
         self._previous.assign(self.u)
         self._initial.assign(self.u)
@@ -392,6 +382,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
         if t0 is not None:
             self.t.assign(t0)
         self._lower_limit = self._read_time()
+        self._expected_time = self._lower_limit
         self._last_step_size = None
         self._reset_solver_counters()
 
@@ -404,9 +395,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
                 "kind": "auxiliary_ode",
                 "scheme": self.formulation.scheme,
             },
-            representations=[
-                self._term_representation.describe(self.parameter)
-            ],
+            representations=[dict(self._representation_description)],
         )
         payload.update({
             "lower_limit": self._lower_limit,
@@ -470,6 +459,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
         self.restore_checkpoint(state)
 
     def restore_checkpoint(self, state: dict[str, Any]) -> None:
+        self._require_assignable_time("t", "dt")
         representations = validate_stepper_metadata(
             state,
             kind="auxiliary_ode",
@@ -485,6 +475,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
             representations[0],
             self._term_representation,
             self.parameter,
+            expected=self._representation_description,
         )
         modes = state.get("modes")
         if not isinstance(modes, list) or len(modes) != len(self._previous_modes):
@@ -561,4 +552,5 @@ class AuxiliaryODEStepper(StepperLifecycle):
         self._nonlinear_iterations = nonlinear_iterations
         self._linear_iterations = linear_iterations
         self._last_step_size = last_step_size
+        self._expected_time = checkpoint_time
         self._rebuild_solver = True

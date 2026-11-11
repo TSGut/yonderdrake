@@ -17,6 +17,9 @@ def test_ring_sensor_locations_are_uniform() -> None:
     radii = np.linalg.norm(points - np.asarray([1.0, -1.0]), axis=1)
     np.testing.assert_allclose(radii, 2.5)
     np.testing.assert_allclose(points.mean(axis=0), [1.0, -1.0], atol=1.0e-15)
+    # Uniform in angle: consecutive sensors are 2 pi / 8 apart.
+    angles = np.unwrap(np.arctan2(points[:, 1] + 1.0, points[:, 0] - 1.0))
+    np.testing.assert_allclose(np.diff(angles), 2.0 * np.pi / 8)
 
 
 @pytest.mark.unit
@@ -27,6 +30,13 @@ def test_sphere_sensor_locations_have_requested_radius() -> None:
         axis=1,
     )
     np.testing.assert_allclose(radii, 1.8)
+    # Approximately uniform: no two sensors coincide and the nearest-neighbour
+    # spacings stay within a factor of two of each other.
+    distances = np.linalg.norm(points[:, None, :] - points[None, :, :], axis=2)
+    np.fill_diagonal(distances, np.inf)
+    nearest = distances.min(axis=1)
+    assert nearest.min() > 0.3
+    assert nearest.max() < 2.0 * nearest.min()
 
 
 @pytest.mark.unit

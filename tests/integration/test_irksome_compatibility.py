@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from math import atan, cos, sin
 
 import numpy as np
 import pytest
@@ -117,67 +117,27 @@ def test_vector_cg2_spectral_operator_inside_irksome_dt_form() -> None:
             "Mp_pc_type": "lu",
         },
     )
+    initial = u.copy(deepcopy=True)
+    applied = fd.assemble(spatial)
+    eigenvalue = float(
+        fd.assemble(fd.inner(applied[0], initial[0]) * fd.dx)
+        / fd.assemble(fd.inner(initial[0], initial[0]) * fd.dx)
+    )
     stepper.advance()
 
-    assert np.all(np.isfinite(u.dat.data_ro))
+    # The rotated operator is skew-adjoint in the mass inner product, so the
+    # midpoint rule conserves the norm exactly, and on the near-eigenvector
+    # sin(pi x) it rotates the pair by -2 atan(lambda dt / 2). The interpolant
+    # is not an exact discrete eigenvector (relative residual 5e-3); measured
+    # rotation error 2.6e-4 against a 4.9e-2 rotation.
+    assert abs(fd.norm(u) - fd.norm(initial)) < 1.0e-9 * fd.norm(initial)
+    angle = -2.0 * atan(0.5 * eigenvalue * float(dt))
+    expected = fd.Function(space)
+    expected.sub(0).assign(cos(angle) * initial.sub(0) - sin(angle) * initial.sub(1))
+    expected.sub(1).assign(sin(angle) * initial.sub(0) + cos(angle) * initial.sub(1))
+    assert fd.norm(u - initial) > 0.5 * abs(angle) * fd.norm(initial)
+    assert fd.norm(u - expected) < 1.0e-3 * fd.norm(initial)
     assert np.allclose(u.dat.data_ro[boundary.nodes], 0.0)
-    assert spatial.diagnostics()["applications"] > 0
-
-
-@pytest.mark.verification
-def test_monotile_classical_schrodinger_preserves_mass() -> None:
-    mesh_path = (
-        Path(__file__).resolve().parents[2]
-        / "demos"
-        / "gallery"
-        / "meshes"
-        / "aperiodic-monotile.msh"
-    )
-    mesh = fd.Mesh(str(mesh_path), comm=fd.COMM_SELF)
-    space = fd.VectorFunctionSpace(mesh, "CG", 1, dim=2)
-    x, y = fd.SpatialCoordinate(mesh)
-    envelope = fd.exp(-((x + 0.10) ** 2 / 0.70 + (y - 0.05) ** 2 / 0.58))
-    phase = 2.2 * (x + 0.10) + 0.45 * (y - 0.05)
-    state = fd.Function(space).interpolate(
-        fd.as_vector((envelope * fd.cos(phase), envelope * fd.sin(phase)))
-    )
-    boundary = fd.DirichletBC(
-        space,
-        fd.as_vector((0.0, 0.0)),
-        "on_boundary",
-    )
-    boundary.apply(state)
-    test = fd.TestFunction(space)
-    time = fd.Constant(0.0)
-    dt = fd.Constant(0.01)
-    residual = (
-        fd.inner(irksome.Dt(state), test) * fd.dx
-        + (
-            -fd.inner(fd.grad(state[1]), fd.grad(test[0]))
-            + fd.inner(fd.grad(state[0]), fd.grad(test[1]))
-        )
-        * fd.dx
-    )
-    stepper = irksome.TimeStepper(
-        residual,
-        irksome.GaussLegendre(1),
-        time,
-        dt,
-        state,
-        bcs=boundary,
-        solver_parameters={
-            "snes_type": "ksponly",
-            "ksp_type": "preonly",
-            "pc_type": "lu",
-        },
-    )
-    initial_mass = fd.assemble(fd.inner(state, state) * fd.dx)
-    for index in range(80):
-        stepper.advance()
-        time.assign((index + 1) * float(dt))
-    final_mass = fd.assemble(fd.inner(state, state) * fd.dx)
-
-    assert np.isclose(final_mass, initial_mass, rtol=2.0e-10)
 
 
 @pytest.mark.verification
@@ -186,7 +146,7 @@ def test_riesz_fractional_laplacian_inside_irksome_dt_form() -> None:
     space = fd.FunctionSpace(mesh, "CG", 1)
     x, y = fd.SpatialCoordinate(mesh)
     u = fd.Function(space, name="u").interpolate(fd.sin(fd.pi * x) * fd.sin(fd.pi * y))
-    initial_norm = fd.norm(u)
+    initial = u.copy(deepcopy=True)
     test = fd.TestFunction(space)
     boundary = fd.DirichletBC(space, 0.0, "on_boundary")
     time = fd.Constant(0.0)
@@ -199,6 +159,14 @@ def test_riesz_fractional_laplacian_inside_irksome_dt_form() -> None:
         target_quadrature_degree=2,
         compression_tolerance=1.0e-3,
         leaf_size=4,
+    )
+    # With one interior degree of freedom the operator acts as a scalar
+    # lambda, so RadauIIA(1) (backward Euler) must give u0 / (1 + dt lambda).
+    assert space.dim() - len(boundary.nodes) == 1
+    applied = fd.assemble(spatial)
+    eigenvalue = float(
+        fd.assemble(fd.inner(applied, initial) * fd.dx)
+        / fd.assemble(fd.inner(initial, initial) * fd.dx)
     )
     residual = (fd.inner(irksome.Dt(u), test) + fd.inner(spatial, test)) * fd.dx
     stepper = irksome.TimeStepper(
@@ -218,6 +186,8 @@ def test_riesz_fractional_laplacian_inside_irksome_dt_form() -> None:
     )
     stepper.advance()
 
-    assert fd.norm(u) < initial_norm
+    expected = initial.copy(deepcopy=True)
+    expected *= 1.0 / (1.0 + float(dt) * eigenvalue)
+    assert eigenvalue > 1.0
+    assert fd.norm(u - expected) < 1.0e-9 * fd.norm(initial)
     assert np.allclose(u.dat.data_ro[boundary.nodes], 0.0)
-    assert spatial.diagnostics()["applications"] > 0

@@ -19,7 +19,7 @@ from ufl.corealg.traversal import unique_pre_traversal
     num_ops=2,
 )
 class CaputoDerivativeMarker(Operator):
-    """Shape-preserving data marker with no numerical-method policy."""
+    """Shape-preserving marker for a Caputo derivative; no discretization choice."""
 
     __slots__ = ()
 
@@ -101,7 +101,7 @@ class ExponentialMemoryMarker(Operator):
 
 
 def _clear_multifunction_handlers_cache() -> None:
-    """Invalidate UFL's private dispatch cache or fail with a useful error."""
+    """Clear UFL's private dispatch cache; raise on UFL versions without it."""
     try:
         cache = MultiFunction._handlers_cache
     except AttributeError as error:

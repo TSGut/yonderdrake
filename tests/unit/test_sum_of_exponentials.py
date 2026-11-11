@@ -7,9 +7,10 @@ from math import gamma
 import mpmath as mp
 import numpy as np
 import pytest
+from scipy.special import roots_legendre
 
 from yonderdrake import SumOfExponentials
-from yonderdrake.time.coefficients import recurrence_coefficients
+from yonderdrake.time.coefficients import gauss_jacobi, recurrence_coefficients
 from yonderdrake.time.representations import (
     validate_checkpoint_representation,
 )
@@ -63,34 +64,84 @@ def test_sum_of_exponentials_derives_more_modes_for_a_tighter_target() -> None:
     )
 
 
+def _jiang_dimensionless_errors(
+    alpha: float,
+    quadrature_order: int,
+    dyadic_intervals: int,
+    time_ratio: float,
+) -> tuple[float, float]:
+    """Worst dimensionless kernel errors of one Jiang rule on the source samples."""
+    beta = 1.0 + alpha
+    nodes, weights = gauss_jacobi(quadrature_order, 0.0, alpha - 1.0)
+    rates = [(nodes + 1.0) / 2.0]
+    power_weights = [weights * rates[0] / (2.0**alpha * gamma(beta))]
+    legendre_nodes, legendre_weights = roots_legendre(quadrature_order)
+    for interval in range(dyadic_intervals):
+        left = 2.0**interval
+        interval_rates = 1.5 * left + 0.5 * left * legendre_nodes
+        rates.append(interval_rates)
+        power_weights.append(
+            0.5 * left * legendre_weights * interval_rates**alpha / gamma(beta)
+        )
+    all_rates = np.concatenate(rates)
+    all_power_weights = np.concatenate(power_weights)
+    caputo_weights = alpha * all_power_weights / (all_rates * gamma(1.0 - alpha))
+    times = np.geomspace(time_ratio, 1.0, 2049)
+    exponentials = np.exp(-np.outer(times, all_rates))
+    power_error = np.max(
+        np.abs(times ** (-beta) - exponentials @ all_power_weights)
+    )
+    caputo_error = np.max(
+        np.abs(
+            times ** (-alpha) / gamma(1.0 - alpha) - exponentials @ caputo_weights
+        )
+    )
+    return float(power_error), float(caputo_error)
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("alpha", "target_error", "t_final", "min_step", "order", "modes"),
+    ("alpha", "target_error", "t_final", "min_step"),
     [
-        (0.2, 1.0e-3, 1.0, 1.0e-2, 4, 48),
-        (0.2, 1.0e-6, 1.0, 1.0e-2, 6, 78),
-        (0.5, 1.0e-6, 1.0, 1.0e-2, 8, 104),
-        (0.5, 1.0e-6, 2.0, 2.0e-2, 6, 78),
-        (0.8, 1.0e-3, 1.0, 1.0e-2, 6, 72),
-        (0.8, 1.0e-6, 2.0, 2.0e-2, 8, 104),
+        (0.2, 1.0e-3, 1.0, 1.0e-2),
+        (0.2, 1.0e-6, 1.0, 1.0e-2),
+        (0.5, 1.0e-6, 1.0, 1.0e-2),
+        (0.5, 1.0e-6, 2.0, 2.0e-2),
+        (0.8, 1.0e-3, 1.0, 1.0e-2),
+        (0.8, 1.0e-6, 2.0, 2.0e-2),
     ],
 )
-def test_package_jacobi_rule_preserves_accepted_construction(
+def test_accepted_quadrature_order_is_the_smallest_that_meets_the_target(
     alpha: float,
     target_error: float,
     t_final: float,
     min_step: float,
-    order: int,
-    modes: int,
 ) -> None:
     spectrum = SumOfExponentials(
         target_error=target_error,
         t_final=t_final,
         min_step=min_step,
     ).spectrum(alpha)
-    assert spectrum.metadata["quadrature_order"] == order
-    assert spectrum.metadata["num_modes"] == modes
+    order = int(spectrum.metadata["quadrature_order"])
+    intervals = int(spectrum.metadata["dyadic_intervals"])
+    assert spectrum.metadata["num_modes"] == order * (1 + intervals)
     assert spectrum.metadata["achieved_kernel_error"] <= target_error
+    assert spectrum.metadata["achieved_caputo_kernel_error"] <= target_error
+    # The orders are searched in steps of two from four; the accepted one
+    # must be minimal, so the next smaller rule misses the acceptance
+    # criterion (half the dimensionless target) on at least one kernel.
+    assert order >= 4
+    if order == 4:
+        return
+    power_error, caputo_error = _jiang_dimensionless_errors(
+        alpha,
+        order - 2,
+        intervals,
+        min_step / t_final,
+    )
+    power_target = target_error * t_final ** (1.0 + alpha)
+    caputo_target = target_error * t_final**alpha
+    assert power_error > power_target / 2.0 or caputo_error > caputo_target / 2.0
 
 
 def _relaxation(step_size: float) -> float:

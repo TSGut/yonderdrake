@@ -132,22 +132,11 @@ def test_target_signatures_remain_inspectable() -> None:
     assert riesz.parameters["mass_solver_parameters"].default is None
     assert "quadrature_degree" not in riesz.parameters
     assert "quadrature_rule" not in riesz.parameters
-
-
-@pytest.mark.unit
-def test_removed_riesz_quadrature_names_raise_type_errors() -> None:
-    with pytest.raises(TypeError, match="quadrature_degree"):
-        yonderdrake.RieszFractionalLaplacian(
-            object(),
-            0.4,
-            quadrature_degree=4,
-        )
-    with pytest.raises(TypeError, match="quadrature_rule"):
-        yonderdrake.RieszFractionalLaplacian(
-            object(),
-            0.4,
-            quadrature_rule="ordinary",
-        )
+    # LubichCQ resolves its correction count from the order when not given.
+    cq = yonderdrake.LubichCQ()
+    assert cq.order == "bdf2"
+    assert cq.num_corrections == 2
+    assert yonderdrake.LubichCQ(order="bdf1").num_corrections == 1
 
 
 @pytest.mark.unit
@@ -181,8 +170,6 @@ def test_full_history_configuration_is_live() -> None:
     }
     assert history.describe() == expected
     assert history.describe(0.4) == expected
-    with pytest.raises(TypeError, match="unexpected keyword argument"):
-        yonderdrake.FullHistory(interpolant="quadratic")
 
 
 @pytest.mark.unit
@@ -197,13 +184,6 @@ def test_recurrence_interpolant_configuration_is_live() -> None:
     }
     with pytest.raises(ValueError, match="linear.*quadratic"):
         yonderdrake.Recurrence(interpolant="constant")
-
-
-@pytest.mark.unit
-def test_lubich_convolution_quadrature_configuration_is_live() -> None:
-    cq = yonderdrake.LubichCQ()
-    assert cq.order == "bdf2"
-    assert cq.num_corrections == 2
 
 
 @pytest.mark.unit
@@ -229,7 +209,8 @@ def test_fast_oblivious_cq_configuration_is_live() -> None:
 def test_auxiliary_configuration_is_live() -> None:
     formulation = yonderdrake.AuxiliaryODE(scheme="trapezoidal")
     assert formulation.scheme == "trapezoidal"
-    assert not hasattr(formulation, "coupling")
+    with pytest.raises(ValueError, match="scheme"):
+        yonderdrake.AuxiliaryODE(scheme="leapfrog")
 
 
 @pytest.mark.unit

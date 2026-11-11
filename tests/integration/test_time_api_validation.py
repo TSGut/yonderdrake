@@ -2,20 +2,30 @@
 
 from __future__ import annotations
 
+from math import gamma
+
+import numpy as np
 import pytest
 
 fd = pytest.importorskip("firedrake")
 
 from yonderdrake import (  # noqa: E402
+    AlikhanovL21Sigma,
     AuxiliaryODE,
     BirkSong,
     CaputoDerivative,
+    FastObliviousCQ,
     FullHistory,
+    LubichCQ,
     Oscillator,
     Recurrence,
     RiemannLiouvilleDerivative,
     SineDiffusive,
     TimeMemoryStepper,
+)
+from yonderdrake.time.coefficients import (  # noqa: E402
+    oscillator_coefficients,
+    recurrence_coefficients,
 )
 
 TIME_VARIANTS = [
@@ -24,6 +34,19 @@ TIME_VARIANTS = [
     pytest.param(FullHistory(), None, id="full-history"),
     pytest.param(SineDiffusive(2), Oscillator(), id="oscillator"),
 ]
+
+
+def first_step_implicit_weight(representation, formulation, alpha, step_size):
+    """Closed-form coefficient of ``u^1 - u^0`` in each variant's first step."""
+    if isinstance(representation, FullHistory):
+        return step_size ** (-alpha) / gamma(2.0 - alpha)
+    spectrum = representation.spectrum(alpha)
+    if isinstance(formulation, Oscillator):
+        return oscillator_coefficients(spectrum, alpha, step_size)[-1]
+    if isinstance(formulation, AuxiliaryODE):
+        response = 1.0 / (1.0 + spectrum.rates * step_size)
+        return float(np.dot(spectrum.weights, response))
+    return recurrence_coefficients(spectrum, step_size)[-1]
 
 
 def make_stepper(
@@ -239,10 +262,22 @@ def test_initial_state_reset_and_jacobian_invalidation(
 
     stepper.advance()
     time.assign(time + dt)
-    old_solver = stepper._solver
+    # Rebuilding the solver must be transparent: the invalidated stepper
+    # continues exactly like an uninterrupted twin.
+    twin_u, twin_time, _, twin = make_stepper(
+        mesh,
+        representation,
+        formulation,
+        initial_value=9.0,
+        u0=initial,
+    )
+    twin.advance()
+    twin_time.assign(twin_time + dt)
     stepper.invalidate_jacobian()
     stepper.advance()
-    assert stepper._solver is not old_solver
+    twin.advance()
+    assert fd.norm(u - twin_u) < 2.0e-12
+    assert stepper.solver_stats()["solves"] == 2
 
     current_time = float(time)
     stepper.reset(3.0)
@@ -358,8 +393,10 @@ def test_riemann_liouville_time_must_exceed_lower_limit(formulation) -> None:
         u,
         formulation=formulation,
     )
+    # Moving t below the lower limit now trips the stale-time check first;
+    # the trace itself is only evaluated at t + dt > t0.
     time.assign(-1.0)
-    with pytest.raises(ValueError, match="must exceed its lower limit"):
+    with pytest.raises(RuntimeError, match="t must be advanced"):
         stepper.advance()
     time.assign(float("nan"))
     with pytest.raises(ValueError, match="t must be finite"):
@@ -388,6 +425,148 @@ def test_initial_checkpoint_state_roundtrips(
     target.restore_checkpoint(source.checkpoint_state())
     assert fd.norm(target_u - source_u) == 0.0
     assert target.solver_stats()["last_step_size"] is None
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("representation,formulation", TIME_VARIANTS)
+def test_stale_time_is_rejected_after_a_successful_step(
+    representation,
+    formulation,
+) -> None:
+    """Every stepper evaluates at ``t + dt``, so a caller that forgets to
+    advance ``t`` must hear about it rather than silently shift the clock."""
+    mesh = fd.UnitIntervalMesh(1)
+    u, time, dt, stepper = make_stepper(mesh, representation, formulation)
+    stepper.advance()
+    with pytest.raises(RuntimeError, match="t must be advanced"):
+        stepper.advance()
+    time.assign(time + dt)
+    stepper.advance()
+    # reset() and a checkpoint round trip both resynchronise the clock.
+    stepper.reset(fd.Function(u.function_space()).assign(1.0), t0=0.3)
+    stepper.advance()
+    with pytest.raises(RuntimeError, match="t must be advanced"):
+        stepper.advance()
+    time.assign(0.3 + float(dt))
+    state = stepper.checkpoint_state()
+    time.assign(99.0)
+    stepper.restore_checkpoint(state)
+    stepper.advance()
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize(
+    "representation,formulation",
+    TIME_VARIANTS
+    + [
+        pytest.param(LubichCQ(), None, id="lubich-cq"),
+        pytest.param(
+            FastObliviousCQ(num_levels=4, nodes_per_level=4, direct_steps=6),
+            None,
+            id="fast-cq",
+        ),
+    ],
+)
+def test_plain_number_time_is_rejected_before_restore_or_reset_mutates(
+    representation,
+    formulation,
+) -> None:
+    """Floats are accepted for ``t``/``dt`` at construction but cannot be
+    written back, so the stepper must say so before touching any state."""
+    mesh = fd.UnitIntervalMesh(1)
+    _, _, _, source = make_stepper(mesh, representation, formulation)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    u = fd.Function(space).assign(3.0)
+    test = fd.TestFunction(space)
+    residual = (
+        fd.inner(CaputoDerivative(u, 0.5), test) + fd.inner(u, test)
+    ) * fd.dx
+    options = {} if formulation is None else {"formulation": formulation}
+    stepper = TimeMemoryStepper(residual, representation, 0.0, 0.1, u, **options)
+    stepper.advance()
+    # A plain-number t cannot be advanced, so a second step is refused with a
+    # message that names the remedy.
+    with pytest.raises(RuntimeError, match="pass t as a Firedrake Constant"):
+        stepper.advance()
+    before = u.copy(deepcopy=True)
+    with pytest.raises(TypeError, match="Firedrake Constant"):
+        stepper.restore_checkpoint(source.checkpoint_state())
+    assert fd.norm(u - before) == 0.0
+    with pytest.raises(TypeError, match="Firedrake Constant"):
+        stepper.reset(fd.Function(space).assign(1.0), t0=0.5)
+    assert fd.norm(u - before) == 0.0
+    # Resetting without a new time still works with plain numbers.
+    stepper.reset(fd.Function(space).assign(1.0))
+    assert float(u.dat.data_ro[0]) == 1.0
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("representation,formulation", TIME_VARIANTS)
+def test_steppers_accept_quadrilateral_lagrange_spaces(
+    representation,
+    formulation,
+) -> None:
+    # Firedrake reports continuous Lagrange on quadrilaterals as "Q".
+    mesh = fd.UnitSquareMesh(2, 2, quadrilateral=True)
+    u, time, dt, stepper = make_stepper(
+        mesh,
+        representation,
+        formulation,
+        solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+    )
+    assert u.function_space().ufl_element().family() == "Q"
+    stepper.advance()
+    # The relaxation is spatially constant, so the first step has the
+    # closed form u^1 = w u^0 / (w + 1) with w the variant's implicit weight.
+    weight = first_step_implicit_weight(representation, formulation, 0.5, float(dt))
+    assert fd.norm(u - weight / (weight + 1.0)) < 2.0e-11
+    time.assign(time + dt)
+    stepper.advance()
+    assert stepper.solver_stats()["solves"] == 2
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize(
+    "representation",
+    [
+        pytest.param(LubichCQ(), id="lubich-cq"),
+        pytest.param(AlikhanovL21Sigma(), id="alikhanov"),
+        pytest.param(
+            FastObliviousCQ(num_levels=4, nodes_per_level=4, direct_steps=6),
+            id="fast-cq",
+        ),
+    ],
+)
+def test_direct_method_checkpoints_roundtrip_before_first_step(
+    representation,
+) -> None:
+    mesh = fd.UnitIntervalMesh(1)
+    source_u, source_time, source_dt, source = make_stepper(
+        mesh,
+        representation,
+        None,
+        initial_value=2.0,
+    )
+    target_u, _, _, target = make_stepper(
+        mesh,
+        representation,
+        None,
+        initial_value=9.0,
+    )
+    target.restore_checkpoint(source.checkpoint_state())
+    assert fd.norm(target_u - source_u) == 0.0
+    assert target.solver_stats()["last_step_size"] is None
+
+    for _ in range(2):
+        source.advance()
+        source_time.assign(source_time + source_dt)
+    source.reset(fd.Constant(3.0), t0=0.0)
+    target.restore_checkpoint(source.checkpoint_state())
+    assert fd.norm(target_u - source_u) == 0.0
+    assert target.solver_stats()["solves"] == 0
+    source.advance()
+    target.advance()
+    assert fd.norm(target_u - source_u) == 0.0
 
 
 @pytest.mark.verification

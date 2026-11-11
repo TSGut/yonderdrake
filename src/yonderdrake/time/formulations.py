@@ -30,8 +30,8 @@ class AuxiliaryODE:
     """Auxiliary-ODE formulation solving the field and its modes together.
 
     Where `Recurrence` eliminates the memory modes from the field solve, this
-    couples them into one monolithic system on ``V^(m+1)``, which is what makes
-    the modes reachable from PETSc.
+    couples them into one monolithic system on ``V^(m+1)``, so PETSc can see
+    the modes.
     """
 
     scheme: str = "backward_euler"

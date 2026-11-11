@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
-from math import isfinite, log2, log10, pi, sin
+from math import ceil, exp, isfinite, log2, log10, pi, sin
 from types import MappingProxyType
 from typing import Any
 
@@ -22,15 +22,15 @@ _STARTING_CONDITION_ADVISORY = 1.0e8  # Float64 accuracy-saturation advisory.
 _CAYLEY_DEGENERATE_POWER = 1.0
 _JACOBI_DEGENERACY_TOLERANCE = 64.0 * np.finfo(np.float64).eps
 # Selection from a declared range never returns an exponent narrower than
-# Diethelm's published two, which is the best choice for narrow spans anyway
-# and keeps the automatic path clear of the degenerate power. Beyond twelve
+# Diethelm's published two: it is already best for narrow spans and keeps the
+# automatic path clear of the degenerate power. Beyond twelve
 # the rate span exceeds what float64 exponentials resolve.
 _CAYLEY_POWER_MIN = 2.0
 _CAYLEY_POWER_MAX = 12.0
 # Least squares over decades in [2, 16], mode counts in [16, 256], and orders
 # in [0.2, 0.8]. The best exponent follows the width of the requested rate
-# window and barely moves with the order, which is what makes choosing it from
-# the declared time range alone dependable.
+# window and barely moves with the order, so the declared time range alone
+# determines it.
 _CAYLEY_POWER_FIT = (0.211, 0.4215, 0.2020)
 
 
@@ -216,6 +216,18 @@ class ComplexContourSpectrum:
         object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
 
 
+# Talbot contour sizing for the BDF1 resolvent powers (1 - h lambda)^(-n).
+# The contour crosses the real axis at mu with (1 - h mu)^(-oldest) = e^8:
+# a larger growth lets float64 cancellation dominate on the far levels, a
+# smaller one needs more nodes for the same accuracy. The crossing also stays
+# below 0.3 / h, clear of the resolvent pole at 1 / h, and the youngest
+# contour age fixes the nodes needed to truncate the contour tails.
+_TALBOT_GROWTH = 8.0
+_TALBOT_POLE_FRACTION = 0.3
+_TALBOT_NU = 0.5
+_TALBOT_MIN_TARGET_ERROR = 1.0e-8
+
+
 @dataclass(frozen=True, slots=True)
 class FastObliviousCQ:
     """Fast BDF1 convolution quadrature with dyadic contour histories."""
@@ -228,22 +240,17 @@ class FastObliviousCQ:
 
     def __post_init__(self) -> None:
         target = float(self.target_error)
-        if not isfinite(target) or not 0.0 < target < 1.0:
-            raise ValueError("target_error must lie strictly between 0 and 1")
+        if not isfinite(target) or not _TALBOT_MIN_TARGET_ERROR <= target < 1.0:
+            raise ValueError(
+                "target_error must lie between 1e-8 and 1; smaller relative "
+                "contour weight errors are below float64 precision on the far "
+                "dyadic levels"
+            )
         object.__setattr__(self, "target_error", target)
         if isinstance(self.num_levels, bool) or not isinstance(self.num_levels, int):
             raise TypeError("num_levels must be an integer")
         if not 1 <= self.num_levels <= 60:
             raise ValueError("num_levels must lie between 1 and 60")
-        nodes = self.nodes_per_level
-        if nodes is None:
-            digits = -np.log10(target)
-            nodes = max(10, int(np.ceil(5.0 + 5.0 * digits / 3.0)))
-        if isinstance(nodes, bool) or not isinstance(nodes, int):
-            raise TypeError("nodes_per_level must be an integer")
-        if not 4 <= nodes <= 64:
-            raise ValueError("nodes_per_level must lie between 4 and 64")
-        object.__setattr__(self, "nodes_per_level", nodes)
         if isinstance(self.direct_steps, bool) or not isinstance(
             self.direct_steps,
             int,
@@ -251,15 +258,53 @@ class FastObliviousCQ:
             raise TypeError("direct_steps must be an integer")
         if not 6 <= self.direct_steps <= 4096:
             raise ValueError("direct_steps must lie between 6 and 4096")
+        nodes = self.nodes_per_level
+        if nodes is None:
+            nodes = self._default_nodes(target)
+        if isinstance(nodes, bool) or not isinstance(nodes, int):
+            raise TypeError("nodes_per_level must be an integer")
+        if not 4 <= nodes <= 64:
+            raise ValueError("nodes_per_level must lie between 4 and 64")
+        object.__setattr__(self, "nodes_per_level", nodes)
         contour = str(self.contour).lower()
         if contour != "talbot":
             raise ValueError("contour must be 'talbot'")
         object.__setattr__(self, "contour", contour)
 
+    def _default_nodes(self, target: float) -> int:
+        """Smallest measured node count that meets ``target`` on every level."""
+        # Trapezoid discretisation error of the sized contour, measured over
+        # all dyadic levels and alpha up to 0.9.
+        nodes = max(13, ceil(2.0 * -log10(target) + 4.0))
+        # The contour tails are cut at |theta| = pi * nodes / (nodes + 1),
+        # where the resolvent power has decayed to about
+        # (1 + 0.3 (nodes + 1))^(-(youngest + 1)) relative to the integrand
+        # peak; ask for a tenth of the target there. The strictest case,
+        # ``direct_steps=6`` at ``1e-8``, needs 41 nodes.
+        youngest = self.direct_steps + 1
+        decay = float((10.0 / target) ** (1.0 / (youngest + 1.0))) - 1.0
+        return max(nodes, ceil(decay / _TALBOT_POLE_FRACTION - 1.0))
+
     @property
     def max_steps(self) -> int:
         """Largest supported step index for the configured dyadic levels."""
         return int(2**self.num_levels - 1)
+
+    def contour_ages(self, level: int) -> tuple[int, int]:
+        """Youngest and oldest increment age, in steps, served by ``level``.
+
+        The dyadic walk in :mod:`yonderdrake.time.fast_cq` only consults a
+        block of size ``2**level`` once its whole content is at least this
+        old, and never once a larger aligned block could serve the ages.
+        """
+        if isinstance(level, bool) or not isinstance(level, int):
+            raise TypeError("level must be an integer")
+        if not 0 <= level < self.num_levels:
+            raise ValueError("level lies outside the configured dyadic range")
+        size = 2**level
+        youngest = max(self.direct_steps, 2 * size) + 1
+        oldest = max(6 * size, self.direct_steps + 2 * size) - 1
+        return youngest, oldest
 
     def contour_spectrum(
         self,
@@ -272,15 +317,10 @@ class FastObliviousCQ:
         step = float(step_size)
         if not isfinite(step) or step <= 0.0:
             raise ValueError("step_size must be finite and positive")
-        if isinstance(level, bool) or not isinstance(level, int):
-            raise TypeError("level must be an integer")
-        if not 0 <= level < self.num_levels:
-            raise ValueError("level lies outside the configured dyadic range")
+        youngest, oldest = self.contour_ages(level)
         nodes = self.nodes_per_level
         assert nodes is not None
         indices = np.arange(-nodes, nodes + 1, dtype=np.float64)
-        scale_steps = max((self.direct_steps + 1) // 2, 2**level)
-        interval_end = 4.0 * scale_steps * step
         theta = indices * np.pi / (nodes + 1.0)
         near_zero = np.abs(theta) < 1.0e-7
         theta_cotangent = np.empty_like(theta)
@@ -293,11 +333,16 @@ class FastObliviousCQ:
             1.0 / np.tan(theta[regular])
             - theta[regular] / np.sin(theta[regular]) ** 2
         )
-        mu = 8.0 / interval_end
-        rates = mu * (theta_cotangent + 0.6j * theta)
-        contour_derivative = mu * (derivative + 0.6j)
+        crossing = min(
+            1.0 - exp(-_TALBOT_GROWTH / oldest),
+            _TALBOT_POLE_FRACTION,
+        )
+        mu = crossing / step
+        nu = _TALBOT_NU
+        rates = mu * (theta_cotangent + 1j * nu * theta)
+        contour_derivative = mu * (derivative + 1j * nu)
         quadrature_weights = -0.5j / (nodes + 1.0) * contour_derivative
-        parameters = {"mu": mu, "nu": 0.6, "sigma": 0.0}
+        parameters = {"mu": mu, "nu": nu, "sigma": 0.0}
         transfer = np.power(rates, order - 1.0)
         weights = quadrature_weights * transfer
         metadata = MappingProxyType(
@@ -307,7 +352,8 @@ class FastObliviousCQ:
                 "alpha": order,
                 "step_size": step,
                 "level": level,
-                "interval_end": interval_end,
+                "youngest_age": youngest,
+                "oldest_age": oldest,
                 "contour": self.contour,
                 "nodes_per_level": nodes,
                 **parameters,
@@ -326,6 +372,11 @@ class FastObliviousCQ:
             "nodes_per_level": self.nodes_per_level,
             "direct_steps": self.direct_steps,
             "contour": self.contour,
+            # The contour states stored in a checkpoint only match a stepper
+            # that rebuilds the same contour nodes.
+            "contour_growth": _TALBOT_GROWTH,
+            "contour_nu": _TALBOT_NU,
+            "contour_pole_fraction": _TALBOT_POLE_FRACTION,
             "history_splitting": "dyadic",
             "max_steps": self.max_steps,
             "work": "O(N log N)",
@@ -474,32 +525,36 @@ def validate_checkpoint_representation(
     metadata: Any,
     representation: Any,
     alpha: float,
+    *,
+    expected: Mapping[str, Any] | None = None,
 ) -> None:
-    """Validate that checkpoint modes use the stepper's exact spectrum."""
+    """Validate that checkpoint modes use the stepper's exact spectrum.
+
+    ``expected`` supplies ``representation.describe(alpha)`` when the caller
+    already holds it; the diffusive representations rebuild their spectrum
+    inside ``describe``.
+    """
     if not isinstance(metadata, Mapping):
         raise ValueError("checkpoint representation metadata is missing")
-    expected = representation.describe(alpha)
+    if expected is None:
+        expected = representation.describe(alpha)
     for field, expected_value in expected.items():
-        if field == "quadrature_nodes":
-            continue
         if field not in metadata:
             raise ValueError(
                 "checkpoint representation metadata is incomplete"
             )
-        if metadata[field] != expected_value:
-            raise ValueError(
-                "checkpoint representation does not match the stepper"
-            )
-    if "quadrature_nodes" in expected:
-        try:
-            observed_nodes = tuple(
-                float(value) for value in metadata["quadrature_nodes"]
-            )
-        except (KeyError, TypeError, ValueError) as error:
-            raise ValueError(
-                "checkpoint representation metadata is incomplete"
-            ) from error
-        if observed_nodes != tuple(expected["quadrature_nodes"]):
+        observed_value = metadata[field]
+        if isinstance(expected_value, tuple):
+            # Checkpoint files store sequences such as quadrature nodes or
+            # starting exponents as JSON lists, so compare them by value.
+            try:
+                observed_value = tuple(float(value) for value in observed_value)
+            except (TypeError, ValueError) as error:
+                raise ValueError(
+                    "checkpoint representation metadata is incomplete"
+                ) from error
+            expected_value = tuple(float(value) for value in expected_value)
+        if observed_value != expected_value:
             raise ValueError(
                 "checkpoint representation does not match the stepper"
             )
@@ -509,7 +564,7 @@ class _JacobiRepresentation:
     _name: str
     _reference: str
 
-    def __init__(self, num_modes: int, **method_parameters: Any) -> None:
+    def __init__(self, num_modes: int, *, rate_scale: float = 1.0) -> None:
         self._mode_count_recommended = _validate_mode_count(
             num_modes,
             minimum=1,
@@ -518,11 +573,7 @@ class _JacobiRepresentation:
             representation=self._name,
             reason="float64 quadrature accuracy usually saturates first",
         )
-        unknown = set(method_parameters) - {"rate_scale"}
-        if unknown:
-            names = ", ".join(sorted(unknown))
-            raise TypeError(f"unsupported representation parameter(s): {names}")
-        rate_scale = float(method_parameters.get("rate_scale", 1.0))
+        rate_scale = float(rate_scale)
         if not np.isfinite(rate_scale) or rate_scale <= 0.0:
             raise ValueError("rate_scale must be finite and positive")
         self.num_modes = num_modes
@@ -614,7 +665,7 @@ class Cayley(_JacobiRepresentation):
         power: float | None = None,
         t_final: float | None = None,
         min_step: float | None = None,
-        **method_parameters: Any,
+        rate_scale: float = 1.0,
     ) -> None:
         declared_range = t_final is not None or min_step is not None
         if power is not None and declared_range:
@@ -625,7 +676,7 @@ class Cayley(_JacobiRepresentation):
             raise ValueError(
                 "Cayley requires power, or t_final together with min_step"
             )
-        super().__init__(num_modes, **method_parameters)
+        super().__init__(num_modes, rate_scale=rate_scale)
         if declared_range:
             if t_final is None or min_step is None:
                 raise ValueError("t_final and min_step must be given together")
@@ -695,9 +746,9 @@ class Jacobi(_JacobiRepresentation):
         *,
         sigma: float,
         rho: float,
-        **method_parameters: Any,
+        rate_scale: float = 1.0,
     ) -> None:
-        super().__init__(num_modes, **method_parameters)
+        super().__init__(num_modes, rate_scale=rate_scale)
         self._sigma = _positive_finite(sigma, "sigma")
         self._rho = _positive_finite(rho, "rho")
 

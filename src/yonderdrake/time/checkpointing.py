@@ -39,8 +39,10 @@ def validate_stepper_metadata(
     parameters: Sequence[float],
 ) -> list[Any]:
     """Validate a common time-stepper checkpoint header."""
-    if state.get("version") != 1 or state.get("kind") != kind:
+    if state.get("version") != 1:
         raise ValueError("unsupported checkpoint version")
+    if state.get("kind") != kind:
+        raise ValueError("checkpoint was written by a different stepper kind")
     if tuple(state.get("operator_kinds", ())) != tuple(operator_kinds):
         raise ValueError("checkpoint time-memory operators do not match")
     if tuple(state.get("parameters", ())) != tuple(parameters):

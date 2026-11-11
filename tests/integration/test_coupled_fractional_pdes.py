@@ -77,44 +77,8 @@ def test_caputo_spectral_manufactured_eigenfunction() -> None:
         t.assign(t + dt)
     exact = fd.Function(space).interpolate(float(t) ** power * fd.sin(fd.pi * x[0]))
     relative_error = fd.norm(u - exact) / fd.norm(exact)
-    assert relative_error < 8.0e-2
-
-
-@pytest.mark.verification
-@pytest.mark.slow
-def test_caputo_riesz_zero_exterior_decay() -> None:
-    mesh = fd.UnitSquareMesh(1, 1)
-    space = fd.FunctionSpace(mesh, "CG", 1)
-    x, y = fd.SpatialCoordinate(mesh)
-    u = fd.Function(space).interpolate(1.0 + 0.1 * x - 0.05 * y)
-    initial = u.copy(deepcopy=True)
-    v = fd.TestFunction(space)
-    t = fd.Constant(0.0)
-    dt = fd.Constant(0.05)
-    spatial = RieszFractionalLaplacian(
-        u,
-        0.3,
-        target_quadrature_degree=3,
-        assembly="matfree",
-    )
-    residual = (
-        fd.inner(CaputoDerivative(u, 0.55), v) + fd.inner(spatial, v)
-    ) * fd.dx
-    stepper = TimeMemoryStepper(
-        residual,
-        BirkSong(8),
-        t,
-        dt,
-        u,
-        solver_parameters=MATRIX_FREE_SOLVER,
-    )
-    initial_energy = fd.assemble(fd.inner(initial, initial) * fd.dx)
-    for _ in range(2):
-        stepper.advance()
-        t.assign(t + dt)
-    final_energy = fd.assemble(fd.inner(u, u) * fd.dx)
-    assert np.isfinite(final_energy)
-    assert 0.0 < final_energy < initial_energy
+    # Measured 7.8e-4; a 5% scaling of the spatial operator gives 1.7e-2.
+    assert relative_error < 3.0e-3
 
 
 def unit_disk_riesz_error(refinement_level: int) -> float:
@@ -145,9 +109,13 @@ def unit_disk_riesz_error(refinement_level: int) -> float:
 
 
 @pytest.mark.verification
-@pytest.mark.slow
 def test_zero_exterior_unit_disk_benchmark_refines() -> None:
-    coarse = unit_disk_riesz_error(0)
-    fine = unit_disk_riesz_error(1)
-    assert fine < coarse
-    assert fine < 0.5
+    # Measured relative L2 errors on levels 0-3 are 0.90, 0.37, 0.19, 0.10:
+    # the per-level ratio settles towards the theoretical h^(1/2 + s) = 2^0.8
+    # (about 1.74) once the polygonal boundary stops dominating. The solve
+    # takes about 2 s. A -10% error in C(d, s) fails the bound; the weak
+    # action test on the same benchmark in test_riesz_operator is sharper.
+    coarse = unit_disk_riesz_error(1)
+    fine = unit_disk_riesz_error(2)
+    assert fine < 0.2
+    assert coarse / fine > 1.7

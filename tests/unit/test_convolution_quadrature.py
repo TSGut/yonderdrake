@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import mpmath as mp
 import numpy as np
 import pytest
@@ -166,6 +168,22 @@ def test_cq_configuration_and_checkpoint_metadata() -> None:
     del incomplete["order"]
     with pytest.raises(ValueError, match="incomplete"):
         validate_checkpoint_representation(incomplete, representation, 0.4)
+
+    # Checkpoint files round-trip the metadata through JSON, which turns
+    # the starting-exponent tuple into a list.
+    serialized = json.loads(json.dumps(metadata))
+    assert isinstance(serialized["starting_exponents"], list)
+    validate_checkpoint_representation(serialized, representation, 0.4)
+
+    changed = dict(serialized)
+    changed["starting_exponents"] = serialized["starting_exponents"][::-1]
+    with pytest.raises(ValueError, match="does not match"):
+        validate_checkpoint_representation(changed, representation, 0.4)
+
+    malformed = dict(serialized)
+    malformed["starting_exponents"] = None
+    with pytest.raises(ValueError, match="incomplete"):
+        validate_checkpoint_representation(malformed, representation, 0.4)
 
 
 @pytest.mark.unit

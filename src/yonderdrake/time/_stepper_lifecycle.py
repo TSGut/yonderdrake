@@ -2,11 +2,46 @@
 
 from __future__ import annotations
 
-from math import isfinite
+from math import gamma, isclose, isfinite
+from typing import Any
+
+# Firedrake names continuous Lagrange "Q" on quadrilateral and hexahedral cells.
+_CONTINUOUS_LAGRANGE = frozenset({"Lagrange", "Q"})
+
+
+def riemann_liouville_trace_scale(elapsed: float, alpha: float) -> float:
+    """Return the exact coefficient of ``u(t0)`` in the initialized derivative.
+
+    For a function with classical trace ``u(t0)`` the left Riemann-Liouville
+    derivative equals its Caputo derivative plus
+    ``u(t0) (t - t0)^(-alpha) / Gamma(1 - alpha)``. Every stepper adds this
+    term exactly, whichever discretization it uses for the Caputo part.
+    """
+    if not isfinite(elapsed) or elapsed <= 0.0:
+        raise ValueError(
+            "Riemann-Liouville evaluation time must exceed its lower limit"
+        )
+    return float(elapsed ** (-alpha) / gamma(1.0 - alpha))
+
+
+def read_marker_parameter(operand: Any, operator_kind: str) -> float:
+    """Read a marker's ``alpha`` or ``decay_rate`` operand as a validated float."""
+    name = "decay_rate" if operator_kind == "exponential_memory" else "alpha"
+    try:
+        value = float(operand)
+    except (TypeError, ValueError) as error:
+        raise TypeError(f"{name} must be a real scalar") from error
+    if operator_kind == "exponential_memory":
+        if not isfinite(value) or value <= 0.0:
+            raise ValueError("decay_rate must be finite and positive")
+        return value
+    if not isfinite(value) or not 0.0 < value < 1.0:
+        raise ValueError("alpha must satisfy 0 < alpha < 1")
+    return value
 
 
 class StepperLifecycle:
-    """Validation and counters shared outside the numerical update paths."""
+    """Argument validation and solver counters shared by every stepper."""
 
     def _read_step_size(self) -> float:
         try:
@@ -25,6 +60,44 @@ class StepperLifecycle:
         if not isfinite(time):
             raise ValueError("t must be finite")
         return time
+
+    def _require_expected_time(self, expected: float | None) -> float:
+        """Read ``t`` and reject a caller that did not advance it after the last step.
+
+        The residual is evaluated at ``t + dt`` and the memory state at
+        ``expected``; a stale ``t`` silently shifts every time-dependent term.
+        """
+        current = self._read_time()
+        if expected is not None and not isclose(
+            current,
+            expected,
+            rel_tol=1.0e-13,
+            abs_tol=1.0e-14,
+        ):
+            hint = (
+                ""
+                if hasattr(self.t, "assign")  # type: ignore[attr-defined]
+                else "; a plain number cannot be advanced, pass t as a "
+                "Firedrake Constant"
+            )
+            raise RuntimeError(
+                "t must be advanced after each successful step: expected "
+                f"t={expected!r} but found t={current!r}{hint}"
+            )
+        return current
+
+    def _require_assignable_time(self, *names: str) -> None:
+        """Reject plain-number ``t``/``dt`` before a restore or reset mutates state.
+
+        Construction accepts anything ``float()`` reads, but writing a
+        checkpoint time back needs ``Constant.assign``.
+        """
+        for name in names:
+            if not hasattr(getattr(self, name), "assign"):
+                raise TypeError(
+                    f"{name} must be a Firedrake Constant to restore or reset "
+                    "the stepper time"
+                )
 
     def _reset_solver_counters(self) -> None:
         self._solve_count = 0

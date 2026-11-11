@@ -422,9 +422,8 @@ class YuanAgrawal:
     """Original Yuan-Agrawal Gauss-Laguerre diffusive spectrum.
 
     Warning:
-        This representation is provided for expert use and comparison. It is
-        generally less robust per mode than :class:`BirkSong` or
-        :class:`Diethelm2008`.
+        Provided for literature comparison. It converges more slowly in the
+        mode count than :class:`BirkSong` or :class:`Diethelm2008`.
     """
 
     _name = "YuanAgrawal"
@@ -490,7 +489,7 @@ class YuanAgrawal:
 
 
 class Diethelm2022:
-    """Discretize Diethelm's 2022 real-line representation.
+    """Diethelm's 2022 real-line representation under a selectable quadrature.
 
     ``quadrature`` selects the published Gauss-Laguerre construction or a
     truncated composite trapezoidal, composite Simpson, or Gauss-Legendre
@@ -499,9 +498,8 @@ class Diethelm2022:
     The truncation controls apply only to the three truncated rules.
 
     Warning:
-        This representation is provided for expert use and comparison. It is
-        more sensitive to mode count, time range, and scaling than BirkSong or
-        Diethelm2008.
+        Provided for literature comparison. It is more sensitive to mode
+        count, time range, and scaling than BirkSong or Diethelm2008.
     """
 
     _name = "Diethelm2022"
@@ -718,8 +716,8 @@ class Diethelm2022:
         )
         if unsafe:
             raise ValueError(
-                "Gauss-Laguerre spectrum cannot be represented safely in "
-                f"float64 for alpha={alpha} and num_modes={self.num_modes}"
+                "Gauss-Laguerre spectrum overflows or underflows float64 for "
+                f"alpha={alpha} and num_modes={self.num_modes}"
             )
 
         rates = np.exp(log_rates)
@@ -731,8 +729,8 @@ class Diethelm2022:
             or not np.all(weights > 0.0)
         ):
             raise ValueError(
-                "Gauss-Laguerre spectrum cannot be represented safely in "
-                f"float64 for alpha={alpha} and num_modes={self.num_modes}"
+                "Gauss-Laguerre spectrum overflows or underflows float64 for "
+                f"alpha={alpha} and num_modes={self.num_modes}"
             )
 
         quadrature_nodes = np.concatenate((nodes[::-1], nodes))

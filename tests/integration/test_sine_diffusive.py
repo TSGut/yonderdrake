@@ -46,7 +46,7 @@ def _make_stepper(*, num_modes: int = 12, step_size: float = 0.1):
 
 @pytest.mark.verification
 def test_variable_steps_match_independent_oscillator_update() -> None:
-    solution, _, dt, stepper, representation, alpha, reaction = _make_stepper()
+    solution, time, dt, stepper, representation, alpha, reaction = _make_stepper()
     spectrum = representation.spectrum(alpha)
     scalar_value = 1.0
     positions = np.zeros(representation.num_modes)
@@ -82,6 +82,7 @@ def test_variable_steps_match_independent_oscillator_update() -> None:
         )
         scalar_value = updated
         stepper.advance()
+        time.assign(time + dt)
 
     assert fd.norm(solution - scalar_value) < 2.0e-11
     for field, expected in zip(stepper.history, positions, strict=True):

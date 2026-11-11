@@ -152,18 +152,24 @@ class CaputoWismerModel:
             raise ValueError("dt must be positive")
         _positive_integer(num_steps, "num_steps")
         _positive_integer(num_modes, "num_modes")
-        try:
-            theta = (
-                1.0
-                if stiffness_theta is None and pml is not None
-                else 0.0
-                if stiffness_theta is None
-                else float(stiffness_theta)
-            )
-        except (TypeError, ValueError) as error:
-            raise TypeError("stiffness_theta must be a real scalar or None") from error
-        if not isfinite(theta) or not 0.0 <= theta <= 1.0:
-            raise ValueError("stiffness_theta must be between 0 and 1")
+        # The scalar update is Newmark with beta = theta and gamma = 1/2; the
+        # PML system is advanced by the trapezoidal rule and has no theta.
+        theta: float | None
+        if pml is not None:
+            if stiffness_theta is not None:
+                raise ValueError(
+                    "stiffness_theta does not apply to the trapezoidal PML update"
+                )
+            theta = None
+        else:
+            try:
+                theta = 0.0 if stiffness_theta is None else float(stiffness_theta)
+            except (TypeError, ValueError) as error:
+                raise TypeError(
+                    "stiffness_theta must be a real scalar or None"
+                ) from error
+            if not isfinite(theta) or not 0.0 <= theta <= 1.0:
+                raise ValueError("stiffness_theta must be between 0 and 1")
         if sensors is not None and sensors.space != space:
             raise ValueError("sensors must belong to the model space")
         if pml is not None:
@@ -284,12 +290,17 @@ class CaputoWismerModel:
             if boundary_form is None
             else fd.assemble(boundary_form, mat_type="aij")
         )
+        mass_parameters = _solver_parameters(
+            None,
+            parallel=space.mesh().comm.size > 1,
+        )
         self._l2_mass_solver = fd.LinearSolver(
             self._l2_mass,
-            solver_parameters=_solver_parameters(
-                None,
-                parallel=space.mesh().comm.size > 1,
-            ),
+            solver_parameters=mass_parameters,
+        )
+        self._wave_mass_solver = fd.LinearSolver(
+            self._wave_mass,
+            solver_parameters=mass_parameters,
         )
 
         spectra = tuple(
@@ -308,6 +319,10 @@ class CaputoWismerModel:
             implicit_weights.append(implicit_weight)
         self._recurrence = tuple(recurrence)
         self._implicit_weights = tuple(implicit_weights)
+        # The attenuation is centred by averaging the memory sum
+        # S^n = sum_k w_k phi_k^n over two time levels, so the implicit part
+        # carries half of the end-of-step weight.
+        self._memory_weights = tuple(0.5 * weight for weight in implicit_weights)
 
         self._filter_left = None
         self._filter_solver = None
@@ -328,7 +343,9 @@ class CaputoWismerModel:
         self._outer_bc = None
         self._pressure_outer_bc = None
         self._outer_nodes = None
+        self._right = None
         if pml is None:
+            assert theta is not None
             if self._filter_component_count:
                 self._build_filtered_scalar_system()
             else:
@@ -338,7 +355,7 @@ class CaputoWismerModel:
                     (
                         weight * form
                         for weight, form in zip(
-                            self._implicit_weights,
+                            self._memory_weights,
                             damping_forms,
                             strict=True,
                         )
@@ -346,7 +363,7 @@ class CaputoWismerModel:
                     0,
                 )
                 if boundary_form is not None:
-                    left_form += (1.0 / step_size) * boundary_form
+                    left_form += (0.5 / step_size) * boundary_form
                 self._left = fd.assemble(left_form, mat_type="aij")
         else:
             self._build_pml_system()
@@ -415,7 +432,7 @@ class CaputoWismerModel:
             )
         for material, weight in zip(
             self._effective_materials,
-            self._implicit_weights,
+            self._memory_weights,
             strict=True,
         ):
             form += (
@@ -428,7 +445,7 @@ class CaputoWismerModel:
             )
         for boundary in self.boundaries:
             form += (
-                (1.0 / self.dt)
+                (0.5 / self.dt)
                 * boundary.coefficient
                 * fd.inner(pressure, pressure_test)
                 * (
@@ -468,57 +485,40 @@ class CaputoWismerModel:
             for second in range(first + 1, self.dimension)
         )
         sigma_product = sigma[0] * sigma[1] * sigma[2] if include_integral else 0
-        form = (1.0 / self.dt) * fd.inner(pressure, pressure_test) * fd.dx
-        form -= fd.inner(velocity, pressure_test) * fd.dx
-        form += (
+
+        # The first-order system reads M y' + A y = f. The trapezoidal rule
+        # gives (M/dt + A/2) y^{n+1} = (M/dt - A/2) y^n + f^{n+1/2}, so the
+        # time-derivative masses and the coupling operator are kept apart.
+        # Only the attenuation memory and the Helmholtz filter chain are
+        # evaluated at the end of the step and therefore enter the left side
+        # alone.
+        mass = (1.0 / self.dt) * fd.inner(pressure, pressure_test) * fd.dx
+        mass += (
             (1.0 / self.dt)
             * self._mass_coefficient
             * fd.inner(velocity, velocity_test)
             * fd.dx
         )
-        form += (
+        coupling = -fd.inner(velocity, pressure_test) * fd.dx
+        coupling += (
             sigma_sum
             * self._mass_coefficient
             * fd.inner(velocity, velocity_test)
             * fd.dx
         )
-        form += (
+        coupling += (
             sigma_pair_sum
             * self._mass_coefficient
             * fd.inner(pressure, velocity_test)
             * fd.dx
         )
-        if self.stiffness_theta:
-            form += (
-                self.stiffness_theta
-                * self._inverse_density
-                * fd.inner(fd.grad(pressure), fd.grad(velocity_test))
-                * fd.dx
-            )
-        attenuation_pressure = pressure
-        if self._filter_component_count:
-            form, attenuation_pressure = self._add_filter_chain(
-                form,
-                trials,
-                tests,
-                start=physical_component_count,
-                input_field=pressure,
-            )
-        for material, weight in zip(
-            self._effective_materials,
-            self._implicit_weights,
-            strict=True,
-        ):
-            form += (
-                weight
-                * material.indicator
-                * (material.damping + self._domain_zero)
-                / material.density
-                * fd.inner(fd.grad(attenuation_pressure), fd.grad(velocity_test))
-                * fd.dx
-            )
+        coupling += (
+            self._inverse_density
+            * fd.inner(fd.grad(pressure), fd.grad(velocity_test))
+            * fd.dx
+        )
         for boundary in self.boundaries:
-            form += (
+            coupling += (
                 boundary.coefficient
                 * fd.inner(velocity, velocity_test)
                 * (
@@ -528,10 +528,10 @@ class CaputoWismerModel:
                 )
             )
         for axis, auxiliary in enumerate(auxiliaries):
-            form += auxiliary * velocity_test.dx(axis) * fd.dx
+            coupling += auxiliary * velocity_test.dx(axis) * fd.dx
         if include_integral:
             assert integral is not None
-            form += (
+            coupling += (
                 sigma_product
                 * self._mass_coefficient
                 * fd.inner(integral, velocity_test)
@@ -544,9 +544,9 @@ class CaputoWismerModel:
             others = [sigma[index] for index in range(self.dimension) if index != axis]
             b_coefficient = sigma[axis] - sum(others)
             c_coefficient = others[0] * others[1] if include_integral else 0
-            form += (1.0 / self.dt) * fd.inner(auxiliary, auxiliary_test) * fd.dx
-            form += sigma[axis] * fd.inner(auxiliary, auxiliary_test) * fd.dx
-            form += (
+            mass += (1.0 / self.dt) * fd.inner(auxiliary, auxiliary_test) * fd.dx
+            coupling += sigma[axis] * fd.inner(auxiliary, auxiliary_test) * fd.dx
+            coupling += (
                 self._inverse_density
                 * b_coefficient
                 * pressure.dx(axis)
@@ -555,7 +555,7 @@ class CaputoWismerModel:
             )
             if include_integral:
                 assert integral is not None
-                form -= (
+                coupling -= (
                     self._inverse_density
                     * c_coefficient
                     * integral.dx(axis)
@@ -564,8 +564,32 @@ class CaputoWismerModel:
                 )
         if include_integral:
             assert integral is not None and integral_test is not None
-            form += (1.0 / self.dt) * fd.inner(integral, integral_test) * fd.dx
-            form -= fd.inner(pressure, integral_test) * fd.dx
+            mass += (1.0 / self.dt) * fd.inner(integral, integral_test) * fd.dx
+            coupling -= fd.inner(pressure, integral_test) * fd.dx
+
+        end_of_step: Any = 0
+        attenuation_pressure = pressure
+        if self._filter_component_count:
+            end_of_step, attenuation_pressure = self._add_filter_chain(
+                end_of_step,
+                trials,
+                tests,
+                start=physical_component_count,
+                input_field=pressure,
+            )
+        for material, weight in zip(
+            self._effective_materials,
+            self._memory_weights,
+            strict=True,
+        ):
+            end_of_step += (
+                weight
+                * material.indicator
+                * (material.damping + self._domain_zero)
+                / material.density
+                * fd.inner(fd.grad(attenuation_pressure), fd.grad(velocity_test))
+                * fd.dx
+            )
 
         bcs = None
         if self.pml.outer_boundary:
@@ -574,7 +598,12 @@ class CaputoWismerModel:
             self._pressure_outer_bc = pressure_outer_bc
             self._outer_nodes = pressure_outer_bc.nodes
             bcs = self._outer_bc
-        self._left = fd.assemble(form, bcs=bcs, mat_type="aij")
+        self._left = fd.assemble(
+            mass + 0.5 * coupling + end_of_step,
+            bcs=bcs,
+            mat_type="aij",
+        )
+        self._right = fd.assemble(mass - 0.5 * coupling, mat_type="aij")
 
     def _prepare_sources(
         self,
@@ -707,20 +736,35 @@ class CaputoWismerModel:
         )
         return auxiliaries, integral
 
-    def _source_rhs(self, step: int, target: Any) -> None:
-        for source in self._sources:
-            self._axpy(target, source.signal[step], source.load)
-        for array_source in self._array_sources:
-            load = array_source.array.adjoint_covector(array_source.signals[step])
-            self._axpy(target, 1.0, load)
+    def _source_rhs(
+        self,
+        target: Any,
+        weighted_steps: tuple[tuple[int, float], ...],
+    ) -> None:
+        for step, weight in weighted_steps:
+            for source in self._sources:
+                self._axpy(target, weight * source.signal[step], source.load)
+            for array_source in self._array_sources:
+                load = array_source.array.adjoint_covector(
+                    array_source.signals[step]
+                )
+                self._axpy(target, weight, load)
 
     def _pressure_rhs(
         self,
         current: Any,
         previous: Any,
         modes: tuple[np.ndarray, ...],
+        previous_memory: tuple[np.ndarray, ...],
         step: int,
     ) -> Any:
+        """Right side of the Newmark update centred on ``current`` at ``step``.
+
+        The attenuation uses the average of the memory sums at the next and
+        the previous level, so ``previous_memory`` holds ``S^{n-1}``.
+        """
+        assert self.stiffness_theta is not None
+        theta = self.stiffness_theta
         rhs = self._covector("caputo_wismer_pressure_rhs")
         work = self._covector("caputo_wismer_matrix_work")
         material_state = self._function("caputo_wismer_material_state")
@@ -744,20 +788,28 @@ class CaputoWismerModel:
             self._stiffness,
             current,
             rhs,
-            -(1.0 - self.stiffness_theta),
+            -(1.0 - 2.0 * theta),
+            work=work,
+        )
+        self._matrix_axpy(
+            self._stiffness,
+            previous,
+            rhs,
+            -theta,
             work=work,
         )
         if self._boundary is not None:
             self._matrix_axpy(
                 self._boundary,
-                current,
+                previous,
                 rhs,
-                1.0 / self.dt,
+                0.5 / self.dt,
                 work=work,
             )
-        for damping, mode_values, coefficients, implicit_weight in zip(
+        for damping, mode_values, memory_sum, coefficients, implicit_weight in zip(
             self._damping,
             modes,
+            previous_memory,
             self._recurrence,
             self._implicit_weights,
             strict=True,
@@ -769,10 +821,27 @@ class CaputoWismerModel:
                 out=material_state.dat.data,
             )
             material_state.dat.data[:] += implicit_weight * current.dat.data_ro
+            material_state.dat.data[:] -= memory_sum
             action_state = self._filter_primal(material_state, out=filtered_state)
-            self._matrix_axpy(damping, action_state, rhs, 1.0, work=work)
-        self._source_rhs(step, rhs)
+            self._matrix_axpy(damping, action_state, rhs, 0.5, work=work)
+        self._source_rhs(rhs, ((step, 1.0),))
         return rhs
+
+    def _consistent_previous(self, initial_pressure: Any) -> Any:
+        """Return ``p^{-1} = p^0 + dt^2 a^0 / 2`` for a field at rest.
+
+        Starting the three-level update from ``p^{-1} = p^0`` would impose
+        the zero initial velocity only to first order.
+        """
+        residual = self._covector("caputo_wismer_initial_residual")
+        work = self._covector("caputo_wismer_initial_work")
+        self._matrix_axpy(self._stiffness, initial_pressure, residual, -1.0, work=work)
+        self._source_rhs(residual, ((0, 1.0),))
+        acceleration = self._function("caputo_wismer_initial_acceleration")
+        self._wave_mass_solver.solve(acceleration, residual)
+        previous = initial_pressure.copy(deepcopy=True)
+        self._axpy(previous, 0.5 * self.dt**2, acceleration)
+        return previous
 
     def _solve_scalar_step(self, pressure_rhs: Any) -> Any:
         if self._filter_component_count:
@@ -803,35 +872,25 @@ class CaputoWismerModel:
     ) -> tuple[Any, Any, tuple[Any, ...], Any | None]:
         assert self.pml is not None
         assert self._mixed_space is not None
+        assert self._right is not None
+        state = self._fd.Function(self._mixed_space, name="caputo_wismer_mixed_state")
+        state.subfunctions[0].assign(current)
+        state.subfunctions[1].assign(velocity)
+        for target, source in zip(
+            state.subfunctions[2 : 2 + self.dimension],
+            auxiliaries,
+            strict=True,
+        ):
+            target.assign(source)
+        if integral is not None:
+            state.subfunctions[2 + self.dimension].assign(integral)
         rhs = self._fd.Cofunction(
             self._mixed_space.dual(), name="caputo_wismer_mixed_rhs"
         )
+        with state.dat.vec_ro as state_vector, rhs.dat.vec as rhs_vector:
+            self._right.petscmat.mult(state_vector, rhs_vector)
         work = self._covector("caputo_wismer_pml_rhs_work")
-        pressure_block = rhs.subfunctions[0]
-        pressure_block.assign(0.0)
-        self._matrix_axpy(
-            self._l2_mass,
-            current,
-            pressure_block,
-            1.0 / self.dt,
-            work=work,
-        )
         velocity_block = rhs.subfunctions[1]
-        velocity_block.assign(0.0)
-        self._matrix_axpy(
-            self._wave_mass,
-            velocity,
-            velocity_block,
-            1.0 / self.dt,
-            work=work,
-        )
-        self._matrix_axpy(
-            self._stiffness,
-            current,
-            velocity_block,
-            -(1.0 - self.stiffness_theta),
-            work=work,
-        )
         material_state = self._function("caputo_wismer_pml_material_state")
         filtered_state = self._function("caputo_wismer_pml_filtered_material_state")
         for damping, mode_values, coefficients, implicit_weight in zip(
@@ -842,8 +901,9 @@ class CaputoWismerModel:
             strict=True,
         ):
             decay, _, weights = coefficients
+            # (S^{n+1} + S^n) / 2 with S^n = weights . modes.
             np.matmul(
-                -(decay * weights),
+                -((decay + 1.0) * weights),
                 mode_values,
                 out=material_state.dat.data,
             )
@@ -856,30 +916,10 @@ class CaputoWismerModel:
                 damping,
                 action_state,
                 velocity_block,
-                1.0,
+                0.5,
                 work=work,
             )
-        self._source_rhs(step, velocity_block)
-        for axis, auxiliary in enumerate(auxiliaries):
-            block = rhs.subfunctions[2 + axis]
-            block.assign(0.0)
-            self._matrix_axpy(
-                self._l2_mass,
-                auxiliary,
-                block,
-                1.0 / self.dt,
-                work=work,
-            )
-        if integral is not None:
-            block = rhs.subfunctions[2 + self.dimension]
-            block.assign(0.0)
-            self._matrix_axpy(
-                self._l2_mass,
-                integral,
-                block,
-                1.0 / self.dt,
-                work=work,
-            )
+        self._source_rhs(velocity_block, ((step, 0.5), (step + 1, 0.5)))
         if self._outer_nodes is not None:
             rhs.subfunctions[0].dat.data_with_halos[self._outer_nodes] = 0.0
         solution = self._fd.Function(
@@ -918,11 +958,19 @@ class CaputoWismerModel:
         current = initial_pressure.copy(deepcopy=True)
         if self._pressure_outer_bc is not None:
             self._pressure_outer_bc.apply(current)
-        previous = current.copy(deepcopy=True)
+        previous = (
+            self._consistent_previous(current)
+            if self.pml is None
+            else current.copy(deepcopy=True)
+        )
         velocity = self._function("caputo_wismer_velocity")
         modes = tuple(
             np.zeros((decay.size, current.dat.data_ro.size), dtype=np.float64)
             for decay, _, _ in self._recurrence
+        )
+        previous_memory = tuple(
+            np.zeros(current.dat.data_ro.size, dtype=np.float64)
+            for _ in self._recurrence
         )
         auxiliaries, integral = self._new_pml_state()
         sensor_data = (
@@ -944,7 +992,8 @@ class CaputoWismerModel:
                     current,
                     previous,
                     modes,
-                    step + 1,
+                    previous_memory,
+                    step,
                 )
                 next_pressure = self._solve_scalar_step(pressure_rhs)
                 next_velocity = velocity
@@ -962,12 +1011,18 @@ class CaputoWismerModel:
                     modes,
                     auxiliaries,
                     integral,
-                    step + 1,
+                    step,
                 )
             increment.assign(next_pressure)
             increment -= current
-            for mode_values, coefficients in zip(modes, self._recurrence, strict=True):
-                decay, interpolation, _ = coefficients
+            for mode_values, memory_sum, coefficients in zip(
+                modes,
+                previous_memory,
+                self._recurrence,
+                strict=True,
+            ):
+                decay, interpolation, weights = coefficients
+                np.matmul(weights, mode_values, out=memory_sum)
                 mode_values *= decay[:, None]
                 mode_values += interpolation[:, None] * increment.dat.data_ro[None, :]
             previous.assign(current)
@@ -1019,9 +1074,15 @@ class CaputoWismerModel:
         velocity: Any,
         auxiliaries: tuple[Any, ...],
         integral: Any | None,
-    ) -> tuple[Any, Any, tuple[Any, ...], Any | None]:
+    ) -> tuple[Any, Any]:
+        """Transpose one trapezoidal step.
+
+        Returns the velocity multiplier, which the attenuation memory needs,
+        and the transposed state map ``R^T`` of the whole multiplier.
+        """
         assert self.pml is not None
         assert self._mixed_space is not None
+        assert self._right is not None
         rhs = self._fd.Cofunction(
             self._mixed_space.dual(), name="caputo_wismer_mixed_adjoint_rhs"
         )
@@ -1043,27 +1104,19 @@ class CaputoWismerModel:
         with rhs.dat.vec_ro as source_vector, solution.dat.vec as target_vector:
             target_vector.set(0.0)
             self._left_solver.ksp.solveTranspose(source_vector, target_vector)
-        pressure_result = self._function("caputo_wismer_adjoint_multiplier")
-        pressure_result.assign(solution.subfunctions[0])
-        if self._pressure_outer_bc is not None:
-            self._pressure_outer_bc.apply(pressure_result)
+        if self._outer_bc is not None:
+            self._outer_bc.apply(solution)
         velocity_result = self._function("pml_velocity_adjoint_multiplier")
         velocity_result.assign(solution.subfunctions[1])
-        auxiliary_results = tuple(
-            self._function(f"pml_adjoint_multiplier_{axis}")
-            for axis in range(self.dimension)
+        state_contribution = self._fd.Cofunction(
+            self._mixed_space.dual(), name="caputo_wismer_mixed_adjoint_state"
         )
-        for target, source in zip(
-            auxiliary_results,
-            solution.subfunctions[2 : 2 + self.dimension],
-            strict=True,
+        with (
+            solution.dat.vec_ro as multiplier_vector,
+            state_contribution.dat.vec as contribution_vector,
         ):
-            target.assign(source)
-        integral_result = None
-        if integral is not None:
-            integral_result = self._function("pml_integral_adjoint_multiplier")
-            integral_result.assign(solution.subfunctions[2 + self.dimension])
-        return pressure_result, velocity_result, auxiliary_results, integral_result
+            self._right.petscmat.multTranspose(multiplier_vector, contribution_vector)
+        return velocity_result, state_contribution
 
     def _adjoint_covector_pml(self, values: np.ndarray) -> Any:
         assert self.sensors is not None
@@ -1107,41 +1160,14 @@ class CaputoWismerModel:
                 pressure_contribution.dat.data[:] -= mode_contribution
                 mode_values *= decay[:, None]
 
-            (
-                pressure_multiplier,
-                velocity_multiplier,
-                auxiliary_multipliers,
-                integral_multiplier,
-            ) = self._solve_pml_step_transpose(
+            velocity_multiplier, state_contribution = self._solve_pml_step_transpose(
                 adjoint_pressure,
                 adjoint_velocity,
                 adjoint_auxiliaries,
                 adjoint_integral,
             )
-            self._matrix_axpy(
-                self._l2_mass,
-                pressure_multiplier,
-                pressure_contribution,
-                1.0 / self.dt,
-                transpose=True,
-                work=matrix_work,
-            )
-            self._matrix_axpy(
-                self._wave_mass,
-                velocity_multiplier,
-                velocity_contribution,
-                1.0 / self.dt,
-                transpose=True,
-                work=matrix_work,
-            )
-            self._matrix_axpy(
-                self._stiffness,
-                velocity_multiplier,
-                pressure_contribution,
-                -(1.0 - self.stiffness_theta),
-                transpose=True,
-                work=matrix_work,
-            )
+            self._axpy(pressure_contribution, 1.0, state_contribution.subfunctions[0])
+            self._axpy(velocity_contribution, 1.0, state_contribution.subfunctions[1])
             for damping, mode_values, coefficients, implicit_weight in zip(
                 self._damping,
                 adjoint_modes,
@@ -1165,35 +1191,23 @@ class CaputoWismerModel:
                 )
                 self._axpy(
                     pressure_contribution,
-                    implicit_weight,
+                    0.5 * implicit_weight,
                     material_action,
                 )
-                mode_values -= (decay * weights)[:, None] * material_action.dat.data_ro[
-                    None, :
-                ]
+                mode_values -= (0.5 * (decay + 1.0) * weights)[
+                    :, None
+                ] * material_action.dat.data_ro[None, :]
 
             next_auxiliary_adjoint = []
-            for auxiliary_multiplier in auxiliary_multipliers:
+            for block in state_contribution.subfunctions[2 : 2 + self.dimension]:
                 contribution = self._covector("adjoint_pml_auxiliary_input")
-                self._matrix_axpy(
-                    self._l2_mass,
-                    auxiliary_multiplier,
-                    contribution,
-                    1.0 / self.dt,
-                    transpose=True,
-                    work=matrix_work,
-                )
+                contribution.assign(block)
                 next_auxiliary_adjoint.append(contribution)
             next_integral_adjoint = None
-            if integral_multiplier is not None:
+            if adjoint_integral is not None:
                 next_integral_adjoint = self._covector("adjoint_pml_integral_input")
-                self._matrix_axpy(
-                    self._l2_mass,
-                    integral_multiplier,
-                    next_integral_adjoint,
-                    1.0 / self.dt,
-                    transpose=True,
-                    work=matrix_work,
+                next_integral_adjoint.assign(
+                    state_contribution.subfunctions[2 + self.dimension]
                 )
             self.sensors.adjoint_covector(values[step], out=observation)
             self._axpy(pressure_contribution, 1.0, observation)
@@ -1220,6 +1234,8 @@ class CaputoWismerModel:
         if self.pml is not None:
             return self._adjoint_covector_pml(values)
 
+        assert self.stiffness_theta is not None
+        theta = self.stiffness_theta
         adjoint_current = self.sensors.adjoint_covector(values[-1])
         adjoint_previous = self._covector("adjoint_previous_pressure")
         adjoint_modes = tuple(
@@ -1228,6 +1244,11 @@ class CaputoWismerModel:
         )
         inverse_dt_squared = 1.0 / self.dt**2
         mode_contribution = np.empty(adjoint_current.dat.data_ro.size, dtype=np.float64)
+        # The averaged attenuation also reads S^{n-1}, so each step leaves a
+        # contribution for the mode multipliers one level further back.
+        delayed_modes = tuple(
+            np.zeros_like(mode_values) for mode_values in adjoint_modes
+        )
         matrix_work = self._covector("adjoint_matrix_work")
         damping_action = self._covector("adjoint_damping_action")
         filtered_action = self._covector("adjoint_filtered_damping_action")
@@ -1266,7 +1287,15 @@ class CaputoWismerModel:
                 self._stiffness,
                 multiplier,
                 current_contribution,
-                -(1.0 - self.stiffness_theta),
+                -(1.0 - 2.0 * theta),
+                transpose=True,
+                work=matrix_work,
+            )
+            self._matrix_axpy(
+                self._stiffness,
+                multiplier,
+                previous_contribution,
+                -theta,
                 transpose=True,
                 work=matrix_work,
             )
@@ -1274,14 +1303,15 @@ class CaputoWismerModel:
                 self._matrix_axpy(
                     self._boundary,
                     multiplier,
-                    current_contribution,
-                    1.0 / self.dt,
+                    previous_contribution,
+                    0.5 / self.dt,
                     transpose=True,
                     work=matrix_work,
                 )
-            for damping, mode_values, coefficients, implicit_weight in zip(
+            for damping, mode_values, delayed, coefficients, implicit_weight in zip(
                 self._damping,
                 adjoint_modes,
+                delayed_modes,
                 self._recurrence,
                 self._implicit_weights,
                 strict=True,
@@ -1302,11 +1332,15 @@ class CaputoWismerModel:
                 )
                 self._axpy(
                     current_contribution,
-                    implicit_weight,
+                    0.5 * implicit_weight,
                     material_action,
                 )
                 mode_values *= decay[:, None]
-                mode_values -= (decay * weights)[:, None] * material_action.dat.data_ro[
+                mode_values -= delayed
+                mode_values -= (0.5 * decay * weights)[:, None] * (
+                    material_action.dat.data_ro[None, :]
+                )
+                delayed[:] = (0.5 * weights)[:, None] * material_action.dat.data_ro[
                     None, :
                 ]
 
@@ -1318,6 +1352,22 @@ class CaputoWismerModel:
         result = self._covector("initial_pressure_adjoint")
         result.assign(adjoint_current)
         self._axpy(result, 1.0, adjoint_previous)
+        # Transpose of the consistent start p^{-1} = p^0 - dt^2 M^-1 K p^0 / 2.
+        start_multiplier = self._function("adjoint_initial_acceleration")
+        with (
+            adjoint_previous.dat.vec_ro as source_vector,
+            start_multiplier.dat.vec as target_vector,
+        ):
+            target_vector.set(0.0)
+            self._wave_mass_solver.ksp.solveTranspose(source_vector, target_vector)
+        self._matrix_axpy(
+            self._stiffness,
+            start_multiplier,
+            result,
+            -0.5 * self.dt**2,
+            transpose=True,
+            work=matrix_work,
+        )
         return result
 
     def adjoint(self, sensor_values: Any) -> Any:

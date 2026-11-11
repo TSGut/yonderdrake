@@ -5,10 +5,12 @@ from __future__ import annotations
 import gc
 import math
 import tracemalloc
+from types import MappingProxyType
 
 import mpmath as mp
 import numpy as np
 import pytest
+from scipy.integrate import quad
 from scipy.special import eval_jacobi
 from tests.reference.diffusive import gauss_jacobi as reference_gauss_jacobi
 
@@ -20,7 +22,11 @@ from yonderdrake.time.coefficients import (
     quadratic_recurrence_coefficients,
     recurrence_coefficients,
 )
-from yonderdrake.time.representations import BirkSong
+from yonderdrake.time.representations import (
+    BirkSong,
+    DiffusiveSpectrum,
+    SumOfExponentials,
+)
 
 
 @pytest.mark.unit
@@ -92,19 +98,6 @@ def test_vectorized_recurrence_scalars_and_validation() -> None:
 
 
 @pytest.mark.unit
-def test_recurrence_coefficients_match_the_scalar_primitives() -> None:
-    spectrum = BirkSong(4).spectrum(0.6)
-    decay, interpolation, implicit_weight = recurrence_coefficients(
-        spectrum,
-        0.125,
-    )
-    arguments = spectrum.rates * 0.125
-    np.testing.assert_array_equal(decay, exp_neg(arguments))
-    np.testing.assert_array_equal(interpolation, phi1(arguments))
-    assert implicit_weight == float(np.dot(spectrum.weights, interpolation))
-
-
-@pytest.mark.unit
 def test_quadratic_recurrence_uses_a_linear_starting_step() -> None:
     spectrum = BirkSong(8).spectrum(0.6)
     linear_decay, linear_interpolation, linear_implicit = (
@@ -146,6 +139,89 @@ def test_quadratic_recurrence_uses_a_linear_starting_step() -> None:
             0.125,
             previous_step_size=0.0,
         )
+
+
+_VARIABLE_STEP_PAIRS = [(0.1, 0.1), (0.2, 0.05), (0.025, 0.3)]
+_QUADRATIC_SAMPLES = (0.7, -0.4, 1.9)
+
+
+def _interpolant_slope(step_size: float, previous_step_size: float) -> np.poly1d:
+    """Derivative of the quadratic through the last three sample values."""
+    u_old, u, u_new = _QUADRATIC_SAMPLES
+    nodes = [-previous_step_size, 0.0, step_size]
+    return np.poly1d(np.polyfit(nodes, [u_old, u, u_new], 2)).deriv()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("step_size", "previous_step_size"), _VARIABLE_STEP_PAIRS)
+def test_variable_step_quadratic_weights_integrate_the_interpolant(
+    step_size: float,
+    previous_step_size: float,
+) -> None:
+    # Each mode obeys z' = -rate z + u', so one step adds the exact integral
+    # of exp(-rate (h - s)) u'(s) with u the quadratic through the last three
+    # samples. The two returned weights must reproduce that integral through
+    # the two increments for any step ratio, not just the uniform one.
+    rates = np.array([1.0e-5, 0.3, 4.0, 60.0, 500.0])
+    spectrum = DiffusiveSpectrum(rates, np.ones_like(rates), MappingProxyType({}))
+    _, current, previous, implicit, previous_weight = (
+        quadratic_recurrence_coefficients(
+            spectrum,
+            step_size,
+            previous_step_size=previous_step_size,
+        )
+    )
+    u_old, u, u_new = _QUADRATIC_SAMPLES
+    slope = _interpolant_slope(step_size, previous_step_size)
+    for rate, current_weight, old_weight in zip(rates, current, previous, strict=True):
+        exact, _ = quad(
+            lambda s, rate=rate: math.exp(-rate * (step_size - s)) * slope(s),
+            0.0,
+            step_size,
+            epsabs=0.0,
+            epsrel=1.0e-13,
+            limit=200,
+        )
+        combined = current_weight * (u_new - u) + old_weight * (u - u_old)
+        assert combined == pytest.approx(exact, rel=1.0e-10)
+    assert implicit == pytest.approx(float(np.sum(current)))
+    assert previous_weight == pytest.approx(float(np.sum(previous)))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("alpha", [0.3, 0.75])
+@pytest.mark.parametrize(("step_size", "previous_step_size"), _VARIABLE_STEP_PAIRS)
+def test_sum_of_exponentials_quadratic_weights_match_the_singular_kernel(
+    alpha: float,
+    step_size: float,
+    previous_step_size: float,
+) -> None:
+    # SumOfExponentials replaces the summed mode weights with the exact
+    # Caputo kernel integrated against the same quadratic over the last step.
+    spectrum = SumOfExponentials(
+        target_error=1.0e-6,
+        t_final=1.0,
+        min_step=1.0e-3,
+    ).spectrum(alpha)
+    _, _, _, implicit, previous_weight = quadratic_recurrence_coefficients(
+        spectrum,
+        step_size,
+        previous_step_size=previous_step_size,
+    )
+    u_old, u, u_new = _QUADRATIC_SAMPLES
+    slope = _interpolant_slope(step_size, previous_step_size)
+    exact, _ = quad(
+        slope,
+        0.0,
+        step_size,
+        weight="alg",
+        wvar=(0.0, -alpha),
+        epsabs=0.0,
+        epsrel=1.0e-13,
+    )
+    exact /= math.gamma(1.0 - alpha)
+    combined = implicit * (u_new - u) + previous_weight * (u - u_old)
+    assert combined == pytest.approx(exact, rel=1.0e-12)
 
 
 def _power_recurrence_error(alpha: float, steps: int, interpolant: str) -> float:

@@ -11,6 +11,7 @@ import pytest
 fd = pytest.importorskip("firedrake")
 
 from yonderdrake import (  # noqa: E402
+    AlikhanovL21Sigma,
     AuxiliaryODE,
     BirkSong,
     CaputoDerivative,
@@ -18,6 +19,7 @@ from yonderdrake import (  # noqa: E402
     Diethelm2022,
     FastObliviousCQ,
     FullHistory,
+    LubichCQ,
     Oscillator,
     Recurrence,
     RiemannLiouvilleDerivative,
@@ -179,12 +181,30 @@ TIME_VARIANTS = (
     ]
     + [
         pytest.param(
-            FullHistory(),
+            representation,
             None,
             marker,
-            id=f"FullHistory-{marker.__name__}",
+            id=f"{representation.__class__.__name__}-{marker.__name__}",
+        )
+        for representation in (
+            FullHistory(),
+            LubichCQ(order="bdf1"),
+            LubichCQ(order="bdf2"),
+            FastObliviousCQ(
+                num_levels=5,
+                nodes_per_level=4,
+                direct_steps=6,
+            ),
         )
         for marker in (CaputoDerivative, RiemannLiouvilleDerivative)
+    ]
+    + [
+        pytest.param(
+            AlikhanovL21Sigma(),
+            None,
+            CaputoDerivative,
+            id="AlikhanovL21Sigma-CaputoDerivative",
+        )
     ]
 )
 

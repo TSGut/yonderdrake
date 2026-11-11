@@ -43,11 +43,14 @@ def test_coefficients_match_standard_gauss_laguerre() -> None:
 
 
 @pytest.mark.unit
-def test_high_order_coefficients_remain_finite() -> None:
-    spectrum = YuanAgrawal(512).spectrum(0.1)
-    assert np.all(np.isfinite(spectrum.rates))
-    assert np.all(np.isfinite(spectrum.weights))
-    assert np.all(spectrum.weights > 0.0)
+def test_high_order_log_scaled_rule_keeps_converging() -> None:
+    # Beyond scipy's range the log-scaled recurrence must still improve the
+    # slowly convergent linear identity: measured 0.380 at 256 and 0.331 at
+    # 512 modes for alpha = 0.1.
+    coarse = maximum_linear_error(YuanAgrawal(256), 0.1)
+    fine = maximum_linear_error(YuanAgrawal(512), 0.1)
+    assert fine < coarse
+    assert fine < 0.36
 
 
 @pytest.mark.unit
@@ -83,12 +86,7 @@ def test_rate_scale_translates_the_spectrum() -> None:
 def test_configuration_validation(arguments, keywords, error: str) -> None:
     with pytest.raises((TypeError, ValueError), match=error):
         YuanAgrawal(*arguments, **keywords)
-
-
-@pytest.mark.unit
-def test_description() -> None:
-    representation = YuanAgrawal(8)
-    assert representation.describe()["status"] == "supported-not-recommended"
+    assert YuanAgrawal(8).describe()["status"] == "supported-not-recommended"
 
 
 @pytest.mark.unit

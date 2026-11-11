@@ -3,6 +3,7 @@
 from yonderdrake.applications.caputo_wismer.inverse import (
     CaputoWismerInverseProblem,
     CaputoWismerReconstruction,
+    ReconstructionConvergenceWarning,
     reconstruct_initial_pressure,
     time_reverse_sensor_data,
 )
@@ -33,6 +34,7 @@ __all__ = [
     "CaputoWismerPML",
     "CaputoWismerPropagation",
     "CaputoWismerReconstruction",
+    "ReconstructionConvergenceWarning",
     "CaputoWismerSource",
     "CaputoWismerStepper",
     "SensorArray",

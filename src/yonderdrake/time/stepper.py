@@ -5,13 +5,18 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
-from math import gamma, isfinite
+from math import isfinite
 from typing import Any
 
 import numpy as np
 
 from yonderdrake._firedrake import require_real_float64_petsc
-from yonderdrake.time._stepper_lifecycle import StepperLifecycle
+from yonderdrake.time._stepper_lifecycle import (
+    _CONTINUOUS_LAGRANGE,
+    StepperLifecycle,
+    read_marker_parameter,
+    riemann_liouville_trace_scale,
+)
 from yonderdrake.time.checkpointing import (
     load_checkpoint_file,
     save_checkpoint_file,
@@ -44,7 +49,7 @@ from yonderdrake.time.representations import (
 
 
 class _ModalStepper(StepperLifecycle):
-    """Advance one physical field with shared modal state management."""
+    """Eliminated-recurrence stepper: one physical field plus its memory modes."""
 
     def __init__(
         self,
@@ -86,7 +91,7 @@ class _ModalStepper(StepperLifecycle):
                 "every time-memory marker must wrap the stepper solution u"
             )
         element = u.function_space().ufl_element()
-        if element.family() != "Lagrange":
+        if element.family() not in _CONTINUOUS_LAGRANGE:
             raise NotImplementedError(
                 "Recurrence stepping supports continuous Lagrange spaces only"
             )
@@ -140,21 +145,19 @@ class _ModalStepper(StepperLifecycle):
                 strict=True,
             )
         )
-        self.decay_rates = tuple(
-            parameter
-            for kind, parameter in zip(
-                self._operator_kinds,
+        # Fixed for the stepper's lifetime: advance() rejects changed
+        # parameters, and describe() rebuilds the spectrum for every call.
+        self._representation_descriptions = tuple(
+            term_representation.describe(parameter)
+            for term_representation, parameter in zip(
+                self._term_representations,
                 self.parameters,
                 strict=True,
             )
-            if kind == "exponential_memory"
-        )
-        self._operator_kind = self._operator_kinds[0]
-        self.spectrum = (
-            self.spectra[0] if len(self.spectra) == 1 else self.spectra
         )
         self._space = u.function_space()
         self._lower_limit = self._read_time()
+        self._expected_time: float | None = self._lower_limit
 
         if u0 is not None:
             self.u.assign(u0)
@@ -290,31 +293,9 @@ class _ModalStepper(StepperLifecycle):
         ) = None
         self._reset_solver_counters()
 
-    @staticmethod
-    def _read_parameter_operand(
-        parameter_operand: Any,
-        operator_kind: str,
-    ) -> float:
-        try:
-            value = float(parameter_operand)
-        except (TypeError, ValueError) as error:
-            name = (
-                "decay_rate"
-                if operator_kind == "exponential_memory"
-                else "alpha"
-            )
-            raise TypeError(f"{name} must be a real scalar") from error
-        if operator_kind == "exponential_memory":
-            if not isfinite(value) or value <= 0.0:
-                raise ValueError("decay_rate must be finite and positive")
-            return value
-        if not isfinite(value) or not 0.0 < value < 1.0:
-            raise ValueError("alpha must satisfy 0 < alpha < 1")
-        return value
-
     def _read_parameters(self) -> tuple[float, ...]:
         return tuple(
-            self._read_parameter_operand(operand, kind)
+            read_marker_parameter(operand, kind)
             for operand, kind in zip(
                 self._parameter_operands,
                 self._operator_kinds,
@@ -326,10 +307,6 @@ class _ModalStepper(StepperLifecycle):
         if "riemann_liouville" not in self._operator_kinds:
             return
         elapsed = self._read_time() + step_size - self._lower_limit
-        if not isfinite(elapsed) or elapsed <= 0.0:
-            raise ValueError(
-                "Riemann-Liouville evaluation time must exceed its lower limit"
-            )
         for kind, parameter, initial_trace_term in zip(
             self._operator_kinds,
             self.parameters,
@@ -337,7 +314,7 @@ class _ModalStepper(StepperLifecycle):
             strict=True,
         ):
             if kind == "riemann_liouville":
-                scale = elapsed ** (-parameter) / gamma(1.0 - parameter)
+                scale = riemann_liouville_trace_scale(elapsed, parameter)
                 initial_trace_term.assign(scale * self._initial)
 
     def _build_solver(self) -> None:
@@ -535,7 +512,6 @@ class _ModalStepper(StepperLifecycle):
                             ),
                             velocity_vector,
                         )
-        self._last_step_size = step_size
         return coefficients_by_term
 
     def _prepare_step(self, step_size: float) -> Any:
@@ -556,6 +532,7 @@ class _ModalStepper(StepperLifecycle):
                 "changing a time-memory parameter after construction is "
                 "unsupported; rebuild the stepper"
             )
+        current = self._require_expected_time(self._expected_time)
         step_size = self._read_step_size()
         coefficients_by_term = self._prepare_step(step_size)
         if self._rebuild_solver:
@@ -677,6 +654,7 @@ class _ModalStepper(StepperLifecycle):
             self._penultimate.assign(self._previous)
         self._previous.assign(self.u)
         self._last_step_size = step_size
+        self._expected_time = current + step_size
 
         self._solve_count += 1
         self._nonlinear_iterations += self._solver.snes.getIterationNumber()
@@ -750,6 +728,8 @@ class _ModalStepper(StepperLifecycle):
 
     def reset(self, u0: Any, t0: Any = None) -> None:
         """Reset the physical state and zero every modal field."""
+        if t0 is not None:
+            self._require_assignable_time("t")
         self.u.assign(u0)
         self._previous.assign(self.u)
         if self._penultimate is not None:
@@ -768,6 +748,7 @@ class _ModalStepper(StepperLifecycle):
         if t0 is not None:
             self.t.assign(t0)
         self._lower_limit = self._read_time()
+        self._expected_time = self._lower_limit
         self._last_step_size = None
         self._coefficient_step_size = None
         self._coefficient_previous_step_size = None
@@ -781,12 +762,7 @@ class _ModalStepper(StepperLifecycle):
             operator_kinds=self._operator_kinds,
             parameters=self.parameters,
             representations=[
-                term_representation.describe(parameter)
-                for term_representation, parameter in zip(
-                    self._term_representations,
-                    self.parameters,
-                    strict=True,
-                )
+                dict(description) for description in self._representation_descriptions
             ],
             formulation=(
                 {
@@ -898,6 +874,7 @@ class _ModalStepper(StepperLifecycle):
 
     def restore_checkpoint(self, state: dict[str, Any]) -> None:
         """Restore a payload produced by :meth:`checkpoint_state`."""
+        self._require_assignable_time("t", "dt")
         oscillator = isinstance(self.formulation, Oscillator)
         representations = validate_stepper_metadata(
             state,
@@ -917,16 +894,18 @@ class _ModalStepper(StepperLifecycle):
         )
         if formulation != expected_formulation:
             raise ValueError("checkpoint formulation does not match")
-        for metadata, term_representation, parameter in zip(
+        for metadata, term_representation, parameter, description in zip(
             representations,
             self._term_representations,
             self.parameters,
+            self._representation_descriptions,
             strict=True,
         ):
             validate_checkpoint_representation(
                 metadata,
                 term_representation,
                 parameter,
+                expected=description,
             )
         mode_groups = state.get("mode_groups")
         if (
@@ -1084,6 +1063,7 @@ class _ModalStepper(StepperLifecycle):
         self._nonlinear_iterations = nonlinear_iterations
         self._linear_iterations = linear_iterations
         self._last_step_size = last_step_size
+        self._expected_time = checkpoint_time
         self._coefficient_step_size = None
         self._coefficient_previous_step_size = None
         self._recurrence_coefficients = None

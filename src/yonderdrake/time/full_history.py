@@ -11,7 +11,12 @@ import numpy as np
 from scipy.linalg import qr, solve_triangular
 
 from yonderdrake._firedrake import require_real_float64_petsc
-from yonderdrake.time._stepper_lifecycle import StepperLifecycle
+from yonderdrake.time._stepper_lifecycle import (
+    _CONTINUOUS_LAGRANGE,
+    StepperLifecycle,
+    read_marker_parameter,
+    riemann_liouville_trace_scale,
+)
 from yonderdrake.time.checkpointing import (
     inspect_checkpoint_file,
     load_checkpoint_file,
@@ -29,34 +34,44 @@ from yonderdrake.time.representations import (
 from yonderdrake.time.representations.core import _STARTING_CONDITION_ADVISORY
 
 
-def _lubich_cq_weights(alpha: float, order: str, count: int) -> np.ndarray:
-    """Return coefficients of the selected BDF symbol to ``alpha``."""
+def _lubich_cq_weights(
+    alpha: float,
+    order: str,
+    count: int,
+    *,
+    start: np.ndarray | None = None,
+) -> np.ndarray:
+    """Return the first ``count`` coefficients of the BDF symbol to ``alpha``.
+
+    ``start`` continues a prefix computed earlier instead of restarting the
+    recurrence from the first coefficient.
+    """
     if count < 0:
         raise ValueError("count must be nonnegative")
+    symbol: tuple[float, ...]
+    if order == "bdf1":
+        symbol = (1.0, -1.0)
+    elif order == "bdf2":
+        symbol = (1.5, -2.0, 0.5)
+    else:
+        raise ValueError("order must be 'bdf1' or 'bdf2'")
     weights = np.empty(count, dtype=np.float64)
+    known = 0
+    if start is not None:
+        known = min(int(start.size), count)
+        weights[:known] = start[:known]
     if count == 0:
         return weights
-    if order == "bdf1":
-        weights[0] = 1.0
-        for index in range(1, count):
-            weights[index] = (
-                weights[index - 1] * (index - 1.0 - alpha) / index
-            )
-        return weights
-    if order != "bdf2":
-        raise ValueError("order must be 'bdf1' or 'bdf2'")
-
-    symbol = (1.5, -2.0, 0.5)
-    weights[0] = symbol[0] ** alpha
+    if known == 0:
+        weights[0] = symbol[0] ** alpha
+        known = 1
     # Miller's power-series recurrence avoids the cancellation of extracting
     # coefficients with an FFT on a circle.
-    for index in range(1, count):
+    for index in range(known, count):
         numerator = 0.0
-        for coefficient_index in range(1, min(index, 2) + 1):
+        for lag in range(1, min(index, len(symbol) - 1) + 1):
             numerator += (
-                ((alpha + 1.0) * coefficient_index - index)
-                * symbol[coefficient_index]
-                * weights[index - coefficient_index]
+                ((alpha + 1.0) * lag - index) * symbol[lag] * weights[index - lag]
             )
         weights[index] = numerator / (index * symbol[0])
     return weights
@@ -198,6 +213,19 @@ def _alikhanov_increment_weights(alpha: float, step: int) -> np.ndarray:
     return by_lag[::-1]
 
 
+def _uniform_width(times: list[float]) -> float | None:
+    """Return the shared width of a uniform time grid, else ``None``."""
+    widths = np.diff(np.asarray(times, dtype=np.float64))
+    if widths.size == 0 or not np.allclose(
+        widths,
+        widths[0],
+        rtol=1.0e-13,
+        atol=1.0e-14,
+    ):
+        return None
+    return float(widths[0])
+
+
 class FullHistoryStepper(StepperLifecycle):
     """Advance time-derivative markers with direct linear history."""
 
@@ -239,7 +267,7 @@ class FullHistoryStepper(StepperLifecycle):
                 "the stepper solution u"
             )
         element = u.function_space().ufl_element()
-        if element.family() != "Lagrange":
+        if element.family() not in _CONTINUOUS_LAGRANGE:
             raise NotImplementedError(
                 "FullHistory stepping supports continuous Lagrange spaces only"
             )
@@ -368,19 +396,9 @@ class FullHistoryStepper(StepperLifecycle):
             out=target,
         )
 
-    @staticmethod
-    def _read_alpha_operand(alpha_operand: Any) -> float:
-        try:
-            alpha = float(alpha_operand)
-        except (TypeError, ValueError) as error:
-            raise TypeError("alpha must be a real scalar") from error
-        if not isfinite(alpha) or not 0.0 < alpha < 1.0:
-            raise ValueError("alpha must satisfy 0 < alpha < 1")
-        return alpha
-
     def _read_alphas(self) -> tuple[float, ...]:
         return tuple(
-            self._read_alpha_operand(operand)
+            read_marker_parameter(operand, "caputo")
             for operand in self._alpha_operands
         )
 
@@ -389,12 +407,7 @@ class FullHistoryStepper(StepperLifecycle):
         return isclose(left, right, rel_tol=1.0e-13, abs_tol=1.0e-14)
 
     def _require_current_time(self) -> float:
-        current = self._read_time()
-        if not self._same_time(current, self._times[-1]):
-            raise RuntimeError(
-                "t must be advanced after each successful FullHistory step"
-            )
-        return current
+        return self._require_expected_time(self._times[-1])
 
     def _build_solver(self) -> None:
         problem = self._fd.NonlinearVariationalProblem(
@@ -441,9 +454,9 @@ class FullHistoryStepper(StepperLifecycle):
             self._assign_history_matvec(history_term, weights)
             implicit_weight.assign(step_size ** (-alpha) / normalization)
             if kind == "riemann_liouville":
-                elapsed = target - self._times[0]
                 initial_trace_term.assign(
-                    elapsed ** (-alpha) / gamma(1.0 - alpha) * self._initial
+                    riemann_liouville_trace_scale(target - self._times[0], alpha)
+                    * self._initial
                 )
         self._last_step_size = step_size
         return target
@@ -512,6 +525,8 @@ class FullHistoryStepper(StepperLifecycle):
         }
 
     def reset(self, u0: Any, t0: Any = None) -> None:
+        if t0 is not None:
+            self._require_assignable_time("t")
         self.u.assign(u0)
         self._previous.assign(self.u)
         self._initial.assign(self.u)
@@ -611,7 +626,14 @@ class FullHistoryStepper(StepperLifecycle):
         ]
         self.restore_checkpoint(state)
 
+    def _validate_checkpoint_times(self, times: list[float]) -> None:
+        """Reject checkpoint time grids this stepper cannot continue from.
+
+        Called before ``restore_checkpoint`` changes any state.
+        """
+
     def restore_checkpoint(self, state: dict[str, Any]) -> None:
+        self._require_assignable_time("t", "dt")
         representations = validate_stepper_metadata(
             state,
             kind="full_history",
@@ -657,6 +679,7 @@ class FullHistoryStepper(StepperLifecycle):
             or not self._same_time(checkpoint_time, times[-1])
         ):
             raise ValueError("checkpoint history times are invalid")
+        self._validate_checkpoint_times(times)
         if not isfinite(checkpoint_dt) or checkpoint_dt <= 0.0:
             raise ValueError("checkpoint dt must be finite and positive")
 
@@ -741,31 +764,20 @@ class LubichCQStepper(FullHistoryStepper):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self._uniform_step_size: float | None = None
-        self._cq_weight_cache: dict[float, list[float]] = {}
+        self._cq_weight_cache: dict[float, np.ndarray] = {}
         super().__init__(*args, **kwargs)
 
     def _weights_through(self, alpha: float, step: int) -> np.ndarray:
-        weights = self._cq_weight_cache.setdefault(alpha, [])
-        order = self.representation.order
-        if not weights:
-            weights.append(1.0 if order == "bdf1" else 1.5**alpha)
-        while len(weights) <= step:
-            index = len(weights)
-            if order == "bdf1":
-                value = weights[-1] * (index - 1.0 - alpha) / index
-            else:
-                numerator = (
-                    ((alpha + 1.0) - index) * -2.0 * weights[index - 1]
-                )
-                if index >= 2:
-                    numerator += (
-                        ((alpha + 1.0) * 2.0 - index)
-                        * 0.5
-                        * weights[index - 2]
-                    )
-                value = numerator / (1.5 * index)
-            weights.append(value)
-        return np.asarray(weights[: step + 1], dtype=np.float64)
+        cached = self._cq_weight_cache.get(alpha)
+        if cached is None or cached.size <= step:
+            cached = _lubich_cq_weights(
+                alpha,
+                self.representation.order,
+                step + 1,
+                start=cached,
+            )
+            self._cq_weight_cache[alpha] = cached
+        return cached[: step + 1]
 
     def _prepare_step(self, current: float, step_size: float) -> float:
         target = current + step_size
@@ -811,7 +823,8 @@ class LubichCQStepper(FullHistoryStepper):
             implicit_weight.assign(scale * increment_weights[-1])
             if kind == "riemann_liouville":
                 initial_trace_term.assign(
-                    scale * float(np.sum(cq_weights)) * self._initial
+                    riemann_liouville_trace_scale(target - self._times[0], alpha)
+                    * self._initial
                 )
         self._last_step_size = step_size
         return target
@@ -834,22 +847,13 @@ class LubichCQStepper(FullHistoryStepper):
         super().reset(u0, t0=t0)
         self._uniform_step_size = None
 
+    def _validate_checkpoint_times(self, times: list[float]) -> None:
+        if len(times) > 1 and _uniform_width(times) is None:
+            raise ValueError("LubichCQ checkpoint steps are not uniform")
+
     def restore_checkpoint(self, state: dict[str, Any]) -> None:
         super().restore_checkpoint(state)
-        if self._history_count:
-            widths = np.diff(np.asarray(self._times, dtype=np.float64))
-            if not np.allclose(
-                widths,
-                widths[0],
-                rtol=1.0e-13,
-                atol=1.0e-14,
-            ):
-                raise ValueError(
-                    "LubichCQ checkpoint steps are not uniform"
-                )
-            self._uniform_step_size = float(widths[0])
-        else:
-            self._uniform_step_size = None
+        self._uniform_step_size = _uniform_width(self._times)
 
 
 class AlikhanovL21SigmaStepper(FullHistoryStepper):
@@ -931,19 +935,12 @@ class AlikhanovL21SigmaStepper(FullHistoryStepper):
         super().reset(u0, t0=t0)
         self._uniform_step_size = None
 
+    def _validate_checkpoint_times(self, times: list[float]) -> None:
+        if len(times) > 1 and _uniform_width(times) is None:
+            raise ValueError(
+                "AlikhanovL21Sigma checkpoint steps are not uniform"
+            )
+
     def restore_checkpoint(self, state: dict[str, Any]) -> None:
         super().restore_checkpoint(state)
-        if self._history_count:
-            widths = np.diff(np.asarray(self._times, dtype=np.float64))
-            if not np.allclose(
-                widths,
-                widths[0],
-                rtol=1.0e-13,
-                atol=1.0e-14,
-            ):
-                raise ValueError(
-                    "AlikhanovL21Sigma checkpoint steps are not uniform"
-                )
-            self._uniform_step_size = float(widths[0])
-        else:
-            self._uniform_step_size = None
+        self._uniform_step_size = _uniform_width(self._times)

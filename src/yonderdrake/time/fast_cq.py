@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from math import gamma, isclose, isfinite
+from math import isfinite
 from typing import Any
 
 import numpy as np
 
+from yonderdrake.time._stepper_lifecycle import riemann_liouville_trace_scale
 from yonderdrake.time.checkpointing import (
     inspect_checkpoint_file,
     load_checkpoint_file,
@@ -288,7 +289,7 @@ class _FastCQHistory:
 
 
 class FastObliviousCQStepper(FullHistoryStepper):
-    """Firedrake residual stepper using logarithmic fast-CQ field state."""
+    """Advance time-derivative markers with dyadic fast-and-oblivious CQ histories."""
 
     representation: FastObliviousCQ
 
@@ -300,15 +301,7 @@ class FastObliviousCQStepper(FullHistoryStepper):
         self._current_time = self._read_time()
 
     def _require_current_time(self) -> float:
-        current = self._read_time()
-        if not isclose(
-            current,
-            self._current_time,
-            rel_tol=1.0e-13,
-            abs_tol=1.0e-14,
-        ):
-            raise RuntimeError("t must be advanced after each successful fast-CQ step")
-        return current
+        return self._require_expected_time(self._current_time)
 
     def _prepare_step(self, current: float, step_size: float) -> float:
         target = current + step_size
@@ -347,12 +340,11 @@ class FastObliviousCQStepper(FullHistoryStepper):
             history.past_action(step, history_term.dat.data.reshape(-1))
             implicit.assign(step_size ** (-alpha))
             if kind == "riemann_liouville":
-                coefficient = (
-                    step_size ** (-alpha)
-                    * gamma(step + 1.0 - alpha)
-                    / (gamma(1.0 - alpha) * gamma(step + 1.0))
+                # The grid is uniform, so step * step_size is t + dt - t0.
+                initial_trace.assign(
+                    riemann_liouville_trace_scale(step * step_size, alpha)
+                    * self._initial
                 )
-                initial_trace.assign(coefficient * self._initial)
         self._last_step_size = step_size
         return target
 
@@ -416,6 +408,8 @@ class FastObliviousCQStepper(FullHistoryStepper):
         }
 
     def reset(self, u0: Any, t0: Any = None) -> None:
+        if t0 is not None:
+            self._require_assignable_time("t")
         self.u.assign(u0)
         self._previous.assign(self.u)
         self._initial.assign(self.u)
@@ -651,6 +645,7 @@ class FastObliviousCQStepper(FullHistoryStepper):
         self.restore_checkpoint(state)
 
     def restore_checkpoint(self, state: dict[str, Any]) -> None:
+        self._require_assignable_time("t", "dt")
         representations = validate_stepper_metadata(
             state,
             kind="fast_oblivious_cq",
@@ -674,10 +669,17 @@ class FastObliviousCQStepper(FullHistoryStepper):
             current = float(state["time"])
             checkpoint_dt = float(state["dt"])
             accepted_steps = int(state["accepted_steps"])
-            step_size = float(state["uniform_step_size"])
+            stored_step_size = state["uniform_step_size"]
+            # The step size is fixed by the first accepted step, so a
+            # checkpoint taken before it stores no histories.
+            step_size = (
+                None if stored_step_size is None else float(stored_step_size)
+            )
             history_states = list(state["histories"])
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("fast-CQ checkpoint metadata is invalid") from error
+        if step_size is None and (accepted_steps != 0 or history_states):
+            raise ValueError("fast-CQ checkpoint metadata is invalid")
         physical = np.asarray(state.get("u"), dtype=np.float64)
         initial = np.asarray(state.get("initial"), dtype=np.float64)
         previous = np.asarray(state.get("previous"), dtype=np.float64)
@@ -686,21 +688,29 @@ class FastObliviousCQStepper(FullHistoryStepper):
             for values in (physical, initial, previous)
         ):
             raise ValueError("fast-CQ checkpoint field has the wrong local shape")
-        if len(history_states) != len(self.alphas):
-            raise ValueError("fast-CQ checkpoint term count does not match")
-        histories = tuple(
-            _FastCQHistory(
-                self.representation,
-                alpha,
-                step_size,
-                self._local_size,
+        histories: tuple[_FastCQHistory, ...] = ()
+        if step_size is not None:
+            if len(history_states) != len(self.alphas):
+                raise ValueError("fast-CQ checkpoint term count does not match")
+            histories = tuple(
+                _FastCQHistory(
+                    self.representation,
+                    alpha,
+                    step_size,
+                    self._local_size,
+                )
+                for alpha in self.alphas
             )
-            for alpha in self.alphas
-        )
-        for history, history_state in zip(histories, history_states, strict=True):
-            history.restore(history_state)
-            if history.accepted_steps != accepted_steps:
-                raise ValueError("fast-CQ checkpoint step count does not match")
+            for history, history_state in zip(
+                histories,
+                history_states,
+                strict=True,
+            ):
+                history.restore(history_state)
+                if history.accepted_steps != accepted_steps:
+                    raise ValueError(
+                        "fast-CQ checkpoint step count does not match"
+                    )
         try:
             stats = dict(state.get("stats") or {})
             solve_count = int(stats["solves"])

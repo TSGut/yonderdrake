@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from time import perf_counter
 from typing import Any, Literal
@@ -17,6 +18,10 @@ from yonderdrake.applications.caputo_wismer.propagation import (
 )
 
 ReconstructionMethod = Literal["kaltenbacher", "adjoint", "time_reversal"]
+
+
+class ReconstructionConvergenceWarning(UserWarning):
+    """The iterative reconstruction stopped before meeting its tolerance."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +52,13 @@ def _sensor_data(model: CaputoWismerModel, values: Any) -> np.ndarray:
     return data.copy()
 
 
+def _trapezoid_time_weights(model: CaputoWismerModel) -> np.ndarray:
+    """Trapezoid weights of the sensor time grid, shared by every data term."""
+    weights = np.full(model.num_steps + 1, model.dt)
+    weights[[0, -1]] *= 0.5
+    return weights
+
+
 class CaputoWismerInverseProblem:
     """Regularized initial-pressure reconstruction for one acoustic model."""
 
@@ -64,8 +76,7 @@ class CaputoWismerInverseProblem:
         self.sensor_data = _sensor_data(model, sensor_data)
         self.regularization = _nonnegative_real(regularization, "regularization")
         self._candidate = model._function("initial_pressure_candidate")
-        self._time_weights = np.full(self.sensor_data.shape[0], model.dt)
-        self._time_weights[[0, -1]] *= 0.5
+        self._time_weights = _trapezoid_time_weights(model)
         self._function_evaluations = 0
         self._forward_seconds = 0.0
         self._adjoint_seconds = 0.0
@@ -315,7 +326,10 @@ def time_reverse_sensor_data(
         # The filtered reverse system need not share the forward solver's symmetry.
         solver_parameters=None,
     )
-    pressure = reverse_model.adjoint(model.dt * values)
+    # Time reversal is the adjoint of the modified model applied to the traces,
+    # weighted by the same trapezoid rule as the misfit so that it coincides
+    # with method="adjoint" when the two models agree.
+    pressure = reverse_model.adjoint(_trapezoid_time_weights(model)[:, None] * values)
     pressure.rename("time_reversed_initial_pressure")
     del reverse_model
     communicator = model.space.mesh().comm
@@ -349,9 +363,7 @@ def reconstruct_initial_pressure(
     """Reconstruct initial pressure with the selected method."""
     values = _sensor_data(model, sensor_data)
     if method == "adjoint":
-        weights = np.full(values.shape[0], model.dt)
-        weights[[0, -1]] *= 0.5
-        return model.adjoint(weights[:, None] * values)
+        return model.adjoint(_trapezoid_time_weights(model)[:, None] * values)
     if method == "time_reversal":
         return time_reverse_sensor_data(
             model,
@@ -375,9 +387,16 @@ def reconstruct_initial_pressure(
         positivity=positivity,
         warm_start=warm_start,
     )
-    if result.iterations < max_iterations and not result.converged:
-        raise RuntimeError(
-            f"initial-pressure reconstruction did not converge: {result.message}"
+    if not result.converged:
+        # A failed line search or the iteration cap still leaves the best
+        # iterate found, which is usually the image wanted; report, do not
+        # discard. CaputoWismerInverseProblem.solve gives the full status.
+        warnings.warn(
+            "initial-pressure reconstruction stopped after "
+            f"{result.iterations} iterations without meeting its tolerance: "
+            f"{result.message}",
+            ReconstructionConvergenceWarning,
+            stacklevel=2,
         )
     return result.pressure
 
@@ -385,6 +404,7 @@ def reconstruct_initial_pressure(
 __all__ = [
     "CaputoWismerInverseProblem",
     "CaputoWismerReconstruction",
+    "ReconstructionConvergenceWarning",
     "ReconstructionMethod",
     "reconstruct_initial_pressure",
     "time_reverse_sensor_data",

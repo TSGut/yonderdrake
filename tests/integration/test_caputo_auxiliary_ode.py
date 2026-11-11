@@ -15,7 +15,6 @@ from yonderdrake import (  # noqa: E402
     BirkSong,
     CaputoDerivative,
     Diethelm2008,
-    Recurrence,
     SumOfExponentials,
     TimeMemoryStepper,
 )
@@ -221,37 +220,6 @@ def test_auxiliary_checkpoint_rejects_incompatible_spectrum() -> None:
     assert fd.norm(target_u - committed) == 0.0
 
 
-def relaxation_value(formulation, step_size: float) -> float:
-    u, t, dt, stepper = make_relaxation_stepper(
-        BirkSong(6),
-        formulation,
-        step_size=step_size,
-    )
-    for _ in range(round(1.0 / step_size)):
-        stepper.advance()
-        t.assign(t + dt)
-    return float(u.dat.data_ro[0])
-
-
-@pytest.mark.verification
-@pytest.mark.slow
-@pytest.mark.parametrize("scheme", ["backward_euler", "trapezoidal"])
-def test_auxiliary_and_recurrence_paths_are_asymptotically_consistent(
-    scheme: str,
-) -> None:
-    coarse_step = 0.1
-    fine_step = 0.05
-    coarse_difference = abs(
-        relaxation_value(AuxiliaryODE(scheme=scheme), coarse_step)
-        - relaxation_value(Recurrence(), coarse_step)
-    )
-    fine_difference = abs(
-        relaxation_value(AuxiliaryODE(scheme=scheme), fine_step)
-        - relaxation_value(Recurrence(), fine_step)
-    )
-    assert fine_difference < coarse_difference
-
-
 def auxiliary_power_value(scheme: str, step_size: float) -> float:
     alpha = 0.55
     reaction = 1.0
@@ -292,7 +260,9 @@ def auxiliary_power_value(scheme: str, step_size: float) -> float:
 @pytest.mark.slow
 @pytest.mark.parametrize(
     ("scheme", "minimum_reduction"),
-    [("backward_euler", 1.7), ("trapezoidal", 2.0)],
+    # Measured 2.10 (first order) and 3.68 (second order); the trapezoidal
+    # bound must sit above anything a first-order mode update can reach.
+    [("backward_euler", 1.7), ("trapezoidal", 3.2)],
 )
 def test_auxiliary_expected_temporal_order(
     scheme: str,

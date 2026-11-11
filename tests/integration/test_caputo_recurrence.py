@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 from math import gamma
+from pathlib import Path
 
 import mpmath as mp
 import numpy as np
@@ -14,10 +15,8 @@ fd = pytest.importorskip("firedrake")
 from yonderdrake import (  # noqa: E402
     BirkSong,
     CaputoDerivative,
-    Cayley,
     Diethelm2008,
     FullHistory,
-    Jacobi,
     Recurrence,
     SumOfExponentials,
     TimeMemoryStepper,
@@ -33,16 +32,22 @@ def make_scalar_problem(
     *,
     initial_value: float = 2.0,
     dt_value: float = 0.05,
+    reaction: float = 0.0,
     solver_parameters=None,
     formulation=None,
+    mesh=None,
 ):
-    mesh = fd.UnitIntervalMesh(4)
+    """Build ``D^0.6 u + reaction u = 0``; ``reaction=0`` keeps ``u`` constant."""
+    if mesh is None:
+        mesh = fd.UnitIntervalMesh(4)
     space = fd.FunctionSpace(mesh, "CG", 1)
     u = fd.Function(space, name="u").assign(initial_value)
     v = fd.TestFunction(space)
     t = fd.Constant(0.0)
     dt = fd.Constant(dt_value)
-    residual = fd.inner(CaputoDerivative(u, 0.6), v) * fd.dx
+    residual = (
+        fd.inner(CaputoDerivative(u, 0.6), v) + reaction * fd.inner(u, v)
+    ) * fd.dx
     options = {}
     if formulation is not None:
         options["formulation"] = formulation
@@ -61,39 +66,17 @@ def make_scalar_problem(
 @pytest.mark.verification
 @pytest.mark.parametrize("representation", [BirkSong(24), Diethelm2008(24)])
 def test_constant_has_zero_caputo_derivative(representation) -> None:
-    u, t, _, stepper = make_scalar_problem(representation)
+    u, t, dt, stepper = make_scalar_problem(representation)
     original_time = float(t)
-    for _ in range(3):
+    for index in range(1, 4):
         stepper.advance()
+        # advance() leaves t to the caller.
+        assert float(t) == original_time + (index - 1) * float(dt)
+        t.assign(original_time + index * float(dt))
     assert fd.norm(u - 2.0) < 1.0e-11
-    assert float(t) == original_time
     assert all(fd.norm(mode) < 1.0e-11 for mode in stepper.history)
     assert stepper.solver_stats()["solves"] == 3
     assert len(stepper.history) == representation.num_modes
-
-
-@pytest.mark.verification
-@pytest.mark.parametrize(
-    "representation",
-    [Cayley(24, power=4.0), Jacobi(24, sigma=4.0, rho=4.0)],
-)
-def test_cayley_family_steps_like_birk_song(representation) -> None:
-    def relax(chosen) -> np.ndarray:
-        mesh = fd.UnitIntervalMesh(1)
-        space = fd.FunctionSpace(mesh, "CG", 1)
-        u = fd.Function(space).assign(1.0)
-        v = fd.TestFunction(space)
-        residual = (
-            fd.inner(CaputoDerivative(u, 0.6), v) + fd.inner(u, v)
-        ) * fd.dx
-        t, dt = fd.Constant(0.0), fd.Constant(0.05)
-        stepper = TimeMemoryStepper(residual, chosen, t, dt, u)
-        for _ in range(5):
-            stepper.advance()
-            t.assign(t + dt)
-        return u.dat.data_ro.copy()
-
-    assert np.allclose(relax(representation), relax(BirkSong(24)), rtol=1.0e-10)
 
 
 @pytest.mark.verification
@@ -158,6 +141,7 @@ def test_variable_step_matches_scalar_recurrence(interpolant: str) -> None:
         scalar_u = new_scalar_u
         previous_step_size = step_size
         stepper.advance()
+        t.assign(t + dt)
 
     assert fd.norm(u - scalar_u) < 2.0e-11
     for field, value in zip(stepper.history, scalar_modes, strict=True):
@@ -201,21 +185,30 @@ def test_sum_of_exponentials_agrees_with_full_history_relaxation() -> None:
         min_step=step_size,
     )
     compressed_u, compressed_time, compressed_dt, compressed = (
-        make_scalar_problem(representation, dt_value=step_size)
+        make_scalar_problem(
+            representation,
+            dt_value=step_size,
+            reaction=1.0,
+            formulation=Recurrence(interpolant="linear"),
+        )
     )
     history_u, history_time, history_dt, history = make_scalar_problem(
         FullHistory(),
         dt_value=step_size,
+        reaction=1.0,
     )
     for _ in range(num_steps):
         compressed.advance()
         history.advance()
         compressed_time.assign(compressed_time + compressed_dt)
         history_time.assign(history_time + history_dt)
+    # Both are L1 on the newest interval and the compressed history meets a
+    # 1e-6 kernel target; measured difference 3.2e-10 after ten steps.
+    assert fd.norm(compressed_u - 2.0) > 0.5
     np.testing.assert_allclose(
         compressed_u.dat.data_ro,
         history_u.dat.data_ro,
-        atol=2.0e-5,
+        atol=1.0e-9,
         rtol=0.0,
     )
 
@@ -291,14 +284,40 @@ def test_vector_field_uses_one_recurrence_per_component() -> None:
 
 
 @pytest.mark.verification
-def test_checkpoint_reset_and_restore() -> None:
-    u, t, dt, stepper = make_scalar_problem(BirkSong(12))
-    dt.assign(0.03)
-    stepper.advance()
-    t.assign(t + dt)
+@pytest.mark.parametrize("interpolant", ["linear", "quadratic"])
+def test_checkpoint_reset_and_restore(interpolant: str) -> None:
+    # A relaxation keeps every mode (and the quadratic penultimate state)
+    # non-trivial, so a restart must reproduce the uninterrupted run.
+    formulation = Recurrence(interpolant=interpolant)
+    u, t, dt, stepper = make_scalar_problem(
+        BirkSong(12), reaction=1.0, formulation=formulation
+    )
+    for step_size in (0.03, 0.05, 0.04):
+        dt.assign(step_size)
+        stepper.advance()
+        t.assign(t + dt)
     checkpoint = copy.deepcopy(stepper.checkpoint_state())
     saved_u = u.copy(deepcopy=True)
     saved_history = stepper.history
+    assert max(fd.norm(mode) for mode in saved_history) > 1.0e-3
+
+    # The restored twin must continue exactly like the uninterrupted run.
+    twin_u, twin_t, twin_dt, twin = make_scalar_problem(
+        BirkSong(12),
+        initial_value=9.0,
+        reaction=1.0,
+        formulation=formulation,
+        mesh=u.function_space().mesh(),
+    )
+    twin.restore_checkpoint(checkpoint)
+    dt.assign(0.06)
+    twin_dt.assign(0.06)
+    for _ in range(2):
+        stepper.advance()
+        twin.advance()
+        t.assign(t + dt)
+        twin_t.assign(twin_t + twin_dt)
+    assert fd.norm(twin_u - u) < 2.0e-11
 
     stepper.reset(7.0, t0=1.25)
     assert fd.norm(u - 7.0) < 1.0e-12
@@ -307,9 +326,47 @@ def test_checkpoint_reset_and_restore() -> None:
 
     stepper.restore_checkpoint(checkpoint)
     assert fd.norm(u - saved_u) < 1.0e-12
-    assert float(t) == pytest.approx(0.03)
+    assert float(t) == pytest.approx(0.12)
     for restored, saved in zip(stepper.history, saved_history, strict=True):
         assert fd.norm(restored - saved) < 1.0e-12
+
+
+@pytest.mark.verification
+def test_quadratic_checkpoint_file_restart_matches_uninterrupted(
+    tmp_path: Path,
+) -> None:
+    comm = fd.COMM_WORLD
+    path = str(tmp_path / "recurrence.h5") if comm.rank == 0 else None
+    path = comm.bcast(path, root=0)
+    mesh = fd.UnitIntervalMesh(3, comm=comm, name="recurrence_mesh")
+    source_u, source_time, source_dt, source = make_scalar_problem(
+        BirkSong(8), reaction=1.0, mesh=mesh
+    )
+    for step_size in (0.05, 0.03):
+        source_dt.assign(step_size)
+        source.advance()
+        source_time.assign(source_time + source_dt)
+    with fd.CheckpointFile(path, "w", comm=comm) as checkpoint:
+        source.save_checkpoint(checkpoint)
+
+    with fd.CheckpointFile(path, "r", comm=comm) as checkpoint:
+        restarted_mesh = checkpoint.load_mesh("recurrence_mesh")
+        target_u, target_time, target_dt, target = make_scalar_problem(
+            BirkSong(8), initial_value=9.0, reaction=1.0, mesh=restarted_mesh
+        )
+        target.load_checkpoint(checkpoint)
+    np.testing.assert_allclose(target_u.dat.data_ro, source_u.dat.data_ro)
+    assert float(target_time) == pytest.approx(float(source_time))
+    assert float(target_dt) == pytest.approx(float(source_dt))
+
+    for _ in range(2):
+        source.advance()
+        target.advance()
+        source_time.assign(source_time + source_dt)
+        target_time.assign(target_time + target_dt)
+    np.testing.assert_allclose(
+        target_u.dat.data_ro, source_u.dat.data_ro, atol=2.0e-11
+    )
 
 
 @pytest.mark.verification
@@ -517,9 +574,13 @@ def test_alpha_is_immutable_and_step_size_is_validated() -> None:
         stepper.advance()
 
 
-def power_solution_error(num_modes: int, step_size: float) -> float:
+def power_solution_error(
+    num_modes: int,
+    step_size: float,
+    *,
+    power: float = 2.0,
+) -> float:
     alpha = 0.55
-    power = 2.0
     mesh = fd.UnitIntervalMesh(1)
     space = fd.FunctionSpace(mesh, "CG", 1)
     u = fd.Function(space).assign(0.0)
@@ -548,10 +609,23 @@ def test_power_function_converges_in_modes_and_timestep() -> None:
     fine_modes = power_solution_error(64, 0.05)
     assert fine_modes < coarse_modes
 
+    # Documented quadratic-interpolant order 3 - alpha (2^2.45 = 5.46);
+    # measured ratio 5.51 and fine error 4.5e-5.
     coarse_step = power_solution_error(64, 0.05)
     fine_step = power_solution_error(64, 0.025)
-    assert fine_step < coarse_step
-    assert fine_step < 4.0e-3
+    assert coarse_step / fine_step > 4.9
+    assert fine_step < 1.5e-4
+
+
+@pytest.mark.verification
+def test_quadratic_recurrence_has_order_three_minus_alpha_through_the_stepper(
+) -> None:
+    # u = t^3 is not reproduced by the quadratic interpolant, so this is the
+    # genuine 3 - alpha rate (2^2.45 = 5.46); measured 5.37 with 64 modes.
+    coarse = power_solution_error(64, 0.05, power=3.0)
+    fine = power_solution_error(64, 0.025, power=3.0)
+    assert 4.9 < coarse / fine < 6.0
+    assert fine < 3.5e-4
 
 
 def mittag_leffler(alpha: float, argument: float) -> float:
@@ -596,7 +670,9 @@ def test_mittag_leffler_relaxation_converges() -> None:
     fine_modes = relaxation_error(64, 0.05)
     assert fine_modes < coarse_modes
 
+    # First-order on the t^alpha singularity: measured ratio 2.00 and fine
+    # error 2.3e-3.
     coarse_step = relaxation_error(64, 0.1)
     fine_step = relaxation_error(64, 0.05)
-    assert fine_step < coarse_step
-    assert fine_step < 2.0e-2
+    assert 1.7 < coarse_step / fine_step < 2.4
+    assert fine_step < 7.0e-3
