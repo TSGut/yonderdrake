@@ -9,7 +9,9 @@ import pytest
 from scipy.integrate import quad
 from tests.reference.riesz import (
     inside_triangle_polar_oracle,
+    outside_triangle_float_oracle,
     outside_triangle_oracle,
+    riesz_normalization,
 )
 
 from yonderdrake.riesz.geometry import TriangleGeometry
@@ -23,7 +25,6 @@ from yonderdrake.riesz.triangle_action import (
     combine_polynomials,
     line_power_integral,
     piecewise_affine_action,
-    riesz_normalization_2d,
     triangle_affine_action,
     triangle_affine_action_many,
     triangle_quadratic_action,
@@ -161,6 +162,9 @@ def test_outside_action_matches_high_precision_source_integral(
     actual = triangle_affine_action(geometry, polynomial, point, order)
     expected = float(outside_triangle_oracle(geometry, polynomial, point, order))
     assert actual == pytest.approx(expected, rel=3.0e-10, abs=3.0e-11)
+    # The float64 scipy version of the same oracle backs the assembly tests.
+    cheap = outside_triangle_float_oracle(geometry, polynomial, point, order)
+    assert cheap == pytest.approx(expected, rel=1.0e-11, abs=1.0e-12)
 
 
 @pytest.mark.verification
@@ -305,7 +309,7 @@ def test_batched_boundary_kernel_matches_independent_integrals(
     points = np.array([[0.2, 0.3], [1.1, 0.2], [4.0, -2.0]])
     order = 0.4
     actual = (
-        riesz_normalization_2d(order)
+        float(riesz_normalization(2, order))
         * _piece_boundary_action_many(piece, points, order)
         / (2.0 * order)
     )

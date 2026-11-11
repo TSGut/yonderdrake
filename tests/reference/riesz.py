@@ -4,14 +4,38 @@ from __future__ import annotations
 
 import mpmath as mp
 import numpy as np
+from scipy.integrate import dblquad
 
 from yonderdrake.riesz.geometry import TriangleGeometry
 from yonderdrake.riesz.triangle_action import (
     AffinePolynomial,
     QuadraticPolynomial,
+    SimplexPiece,
     SimplexPolynomial,
-    riesz_normalization_2d,
 )
+
+
+def riesz_normalization(dimension: int, order: float, *, dps: int = 60) -> mp.mpf:
+    r"""Return ``C(d, s)`` for the integral fractional Laplacian in mpmath.
+
+    This is the constant that makes the singular integral agree with the
+    Fourier multiplier ``|xi|^(2s)``,
+
+    .. math::
+        C(d, s) = \frac{2^{2s} s\,\Gamma(d/2 + s)}{\pi^{d/2}\,\Gamma(1 - s)},
+
+    written here from the literature rather than imported from the package so
+    the oracles in this module do not share the implementation's constant.
+    """
+    mp.mp.dps = dps
+    s = mp.mpf(order)
+    half_dimension = mp.mpf(dimension) / 2
+    return (
+        mp.power(2, 2 * s)
+        * s
+        * mp.gamma(half_dimension + s)
+        / (mp.power(mp.pi, half_dimension) * mp.gamma(1 - s))
+    )
 
 
 def outside_triangle_oracle(
@@ -57,7 +81,73 @@ def outside_triangle_oracle(
         return mp.quad(inner, [0, 1 - u])
 
     integral = jacobian * mp.quad(outer, [0, 1])
-    return -mp.mpf(riesz_normalization_2d(order)) * integral
+    return -riesz_normalization(2, order, dps=dps) * integral
+
+
+def outside_triangle_float_oracle(
+    geometry: TriangleGeometry,
+    polynomial: SimplexPolynomial,
+    point: object,
+    order: float,
+) -> float:
+    """The source integral of :func:`outside_triangle_oracle` in float64.
+
+    Same integrand and same reference-triangle parametrization, integrated by
+    adaptive scipy quadrature: about 1e-13 relative accuracy at a few
+    milliseconds per point, which keeps assembly-level oracles cheap.
+    """
+    x = np.asarray(point, dtype=np.float64)
+    vertices = geometry.vertices
+    first = vertices[1] - vertices[0]
+    second = vertices[2] - vertices[0]
+
+    def integrand(v: float, u: float) -> float:
+        y = vertices[0] + u * first + v * second
+        return float(polynomial(y)) * float(np.dot(y - x, y - x)) ** (-1.0 - order)
+
+    integral, _ = dblquad(
+        integrand,
+        0.0,
+        1.0,
+        0.0,
+        lambda u: 1.0 - u,
+        epsabs=1.0e-13,
+        epsrel=1.0e-12,
+    )
+    return -float(riesz_normalization(2, order)) * 2.0 * geometry.area * integral
+
+
+def piecewise_action_oracle(
+    pieces: tuple[SimplexPiece, ...],
+    point: object,
+    order: float,
+) -> float:
+    """Sum the independent oracles over the pieces of a piecewise polynomial.
+
+    The point must be strictly inside or outside every piece; the piece that
+    contains it uses the mpmath polar PV oracle and every other piece the
+    float64 source integral.
+    """
+    total = 0.0
+    for piece in pieces:
+        if piece.geometry.classify(point) == "inside":
+            total += float(
+                inside_triangle_polar_oracle(
+                    piece.geometry,
+                    piece.polynomial,
+                    point,
+                    order,
+                    dps=15,
+                )
+            )
+        else:
+            total += outside_triangle_float_oracle(
+                piece.geometry,
+                piece.polynomial,
+                point,
+                order,
+            )
+    return total
 
 
 def inside_triangle_polar_oracle(
@@ -138,4 +228,4 @@ def inside_triangle_polar_oracle(
     integral = mp.mpf("0")
     for left, right in zip(cuts[:-1], cuts[1:], strict=True):
         integral += mp.quad(integrand, [left, right])
-    return mp.mpf(riesz_normalization_2d(order)) * integral
+    return riesz_normalization(2, order, dps=dps) * integral

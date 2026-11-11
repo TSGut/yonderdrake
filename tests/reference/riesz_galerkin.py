@@ -6,10 +6,10 @@ from math import atan2, pi
 
 import numpy as np
 from scipy.integrate import quad
+from tests.reference.riesz import riesz_normalization
 
 from yonderdrake.riesz.dense import RieszMeshData
 from yonderdrake.riesz.outer_quadrature import SimplexQuadrature
-from yonderdrake.riesz.triangle_action import riesz_normalization_2d
 
 
 def _square_exterior_kernel(point: np.ndarray, order: float) -> float:
@@ -78,7 +78,7 @@ def unit_square_symmetric_energy_matrix(
     point_array = np.asarray(points)
     weight_array = np.asarray(weights)
     basis_array = np.asarray(basis_values)
-    normalization = riesz_normalization_2d(order)
+    normalization = float(riesz_normalization(2, order))
     matrix = np.zeros((dimension, dimension))
 
     for left in range(point_array.shape[0]):

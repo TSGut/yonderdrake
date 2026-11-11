@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from scipy.integrate import nquad
+from tests.reference.riesz import riesz_normalization
 
 from yonderdrake.riesz.geometry import TetrahedronGeometry
 from yonderdrake.riesz.tetrahedron_action import (
@@ -20,7 +21,6 @@ from yonderdrake.riesz.triangle_action import (
     QuadraticPolynomial,
     SimplexPiece,
     SingularPointError,
-    riesz_normalization,
 )
 
 
@@ -66,7 +66,7 @@ def test_tetrahedron_action_matches_independent_outside_volume_integral(
         ],
         opts={"epsabs": 2.0e-11, "epsrel": 2.0e-11},
     )
-    expected = -riesz_normalization(3, order) * integral
+    expected = -float(riesz_normalization(3, order)) * integral
     actual = tetrahedron_action(geometry, polynomial, point, order)
     assert error < 2.0e-10
     assert actual == pytest.approx(expected, rel=3.0e-10, abs=3.0e-11)
