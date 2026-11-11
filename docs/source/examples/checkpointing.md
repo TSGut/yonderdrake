@@ -1,8 +1,11 @@
 # Checkpoint and restart
 
-Use Firedrake's collective checkpoint file after a successful step:
+Use Firedrake's collective checkpoint file after a successful step. The mesh
+is stored under its name, so give it one when you build it:
 
 ```python
+mesh = fd.UnitSquareMesh(32, 32, name="mesh")
+# Build V, u, F, and stepper on mesh.
 stepper.advance()
 t.assign(t + dt)
 with fd.CheckpointFile("restart.h5", "w", comm=mesh.comm) as checkpoint:

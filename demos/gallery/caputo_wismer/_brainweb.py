@@ -18,9 +18,10 @@ BRAINWEB_RAW_SHA256 = (
     "8693f9fde4f2b233237f2c5d0c4e4e2aac705bb08efd1e13ae70079ab7456c54"
 )
 BRAINWEB_SLICE_INDEX = 80
-BRAINWEB_SLICE_Z_MM = -72 + BRAINWEB_SLICE_INDEX
 MM_PER_MODEL_UNIT = 90.0
 
+# Key to the integer tissue codes the demos select on, e.g. (1, 2, 3, 8) is
+# the brain proper.
 LABEL_NAMES = {
     0: "background",
     1: "CSF",

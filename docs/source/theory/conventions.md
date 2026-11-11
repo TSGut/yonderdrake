@@ -88,7 +88,7 @@ $$
 The dense, matrix-free, and H-matrix backends all compute this action. Since
 the continuous operator is symmetric, the discrete identity
 $\langle v,Lu\rangle=\langle u,Lv\rangle$ is used to check the implementation.
-The assembled action is left unchanged, preserving discrete asymmetry as a
+The action is not symmetrized, so any discrete asymmetry stays visible as a
 diagnostic.
 
 ## Numerical precision and requested accuracy

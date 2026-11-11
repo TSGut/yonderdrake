@@ -15,6 +15,11 @@ from typing import Any
 
 import numpy as np
 
+try:
+    from benchmarks._provenance import installed_version
+except ModuleNotFoundError:  # run as python benchmarks/<script>.py
+    from _provenance import installed_version
+
 
 @dataclass(frozen=True)
 class PowerMeasurement:
@@ -181,7 +186,7 @@ def run_power_study(
 
     runtime = {
         "python": platform.python_version(),
-        "firedrake": getattr(fd, "__version__", "unknown"),
+        "firedrake": installed_version("firedrake"),
         "platform": platform.platform(),
     }
     rows: list[dict[str, object]] = []
@@ -253,7 +258,10 @@ def _storage_measurement(
     steps_per_sample: int,
     repeats: int,
 ) -> StorageMeasurement:
-    from benchmarks.time_fractional_scaling import _skullball_problem
+    try:
+        from benchmarks.time_fractional_scaling import _skullball_problem
+    except ModuleNotFoundError:  # run as python benchmarks/<script>.py
+        from time_fractional_scaling import _skullball_problem
 
     problem = _skullball_problem(
         fd,
@@ -344,7 +352,7 @@ def run_storage_study(
             "steps_per_sample": steps_per_sample,
             "repeats": repeats,
             "python": platform.python_version(),
-            "firedrake": getattr(fd, "__version__", "unknown"),
+            "firedrake": installed_version("firedrake"),
             "platform": platform.platform(),
         }
         for value in measurements
@@ -508,7 +516,7 @@ def run_grading_study(
                 (value.interpolant, value.grading)
             ],
             "python": platform.python_version(),
-            "firedrake": getattr(fd, "__version__", "unknown"),
+            "firedrake": installed_version("firedrake"),
             "platform": platform.platform(),
         }
         for value in measurements
@@ -721,7 +729,7 @@ def run_auxiliary_study(
                         mode_refinement_changes[(alpha, power, scheme)]
                     ),
                     "python": platform.python_version(),
-                    "firedrake": getattr(fd, "__version__", "unknown"),
+                    "firedrake": installed_version("firedrake"),
                     "platform": platform.platform(),
                 }
             )

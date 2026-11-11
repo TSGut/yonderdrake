@@ -50,12 +50,12 @@ TimeMemoryStepper(
 | Full history | Direct variable-step linear history with one stored field per accepted step. |
 | Lubich CQ | Uniform-step BDF1 or BDF2. Starting corrections default to one for BDF1 and two for BDF2. `num_corrections` may be 0 through 16. Poorly conditioned correction systems emit `StartingCorrectionAdvisoryWarning` and record `starting_system_recommended=False`. Storage grows by one field per accepted step. |
 | Alikhanov L2-1$\sigma$ | Uniform-step Caputo formula with one shared $\alpha$. The complete residual is evaluated at $t_{n+\sigma}$, where $\sigma=1-\alpha/2$. Storage grows by one field per accepted step. |
-| Fast-oblivious CQ | Uniform-step BDF1 CQ with a Talbot contour, exact recent history, and dyadic older history. `num_levels` supports at most $2^{\mathtt{num\_levels}}-1$ steps. `nodes_per_level` is 4 through 64 and `direct_steps` is 6 through 4096. |
+| Fast-oblivious CQ | Uniform-step BDF1 CQ with a Talbot contour, exact recent history, and dyadic older history. `num_levels` supports at most $2^{\mathtt{num\_levels}}-1$ steps. `target_error` is $10^{-8}$ through 1 and bounds the relative error of every contour weight on every level for $\alpha\le 0.9$; `nodes_per_level` is 4 through 64 and `direct_steps` is 6 through 4096. `contour_ages(level)` gives the age range a level serves. |
 | Diffusive representations | Positive-rate Birk-Song, Cayley, Jacobi, Diethelm2008, Jiang sum-of-exponentials, Diethelm2022, or Yuan-Agrawal spectra. `SineDiffusive` has a separate undamped oscillator spectrum. |
 | Recurrence | One or more markers on scalar or fixed-size vector continuous Lagrange fields. `interpolant="quadratic"` is the default and stores one additional physical field for the whole stepper, not one per mode. {doc}`theory/time-stepping` gives the interpolant orders. |
 | Auxiliary ODE | One marker on a scalar continuous Lagrange field. The monolithic $V^{m+1}$ solve uses backward Euler or trapezoidal stepping. Use this formulation when PETSc needs field access to the modes. |
 | Oscillator | `SineDiffusive` only. Stores position and velocity for every mode, then advances them with an exact rotation and linear Duhamel forcing. Available through `TimeMemoryStepper`. The Caputo-Wismer application uses positive-rate representations. |
-| Time | Positive variable `dt`. The residual is evaluated at `t + dt`. `advance()` updates `u` and history. The caller updates `t`. |
+| Time | Positive variable `dt`. The residual is evaluated at `t + dt`. `advance()` updates `u` and history. The caller updates `t`; every stepper raises `RuntimeError` if `t` still holds the previous step's value on the next `advance()`. |
 | State | History, statistics, reset, collective checkpointing, and Jacobian invalidation. |
 
 Mode counts above the recommended maximum stay available for convergence
@@ -100,9 +100,11 @@ from yonderdrake.applications import (
     CaputoWismerMaterial,
     CaputoWismerModel,
     CaputoWismerPML,
+    CaputoWismerPropagation,
     CaputoWismerReconstruction,
     CaputoWismerSource,
     CaputoWismerStepper,
+    ReconstructionConvergenceWarning,
     SensorArray,
     reconstruct_initial_pressure,
     ring_sensor_locations,
@@ -116,18 +118,19 @@ from yonderdrake.applications import (
 | Wave field | Scalar continuous Lagrange spaces on 2D or 3D Firedrake meshes. Wave demos use CG2 by default. |
 | Materials | Any fixed UFL indicator, with its own density, wave speed, damping, and Caputo order. |
 | Sensors | `SensorArray` accepts user-supplied 2D or 3D locations. `SensorArray.ring(...)` is uniformly spaced in angle. `SensorArray.sphere(...)` uses an approximately uniform golden-angle arrangement. |
-| Sources | Separable volume loads, marked-boundary loads, and independent sensor-array signals. Each signal spans `num_steps + 1` time points. |
-| Imaging | `reconstruct_initial_pressure(...)` uses the iterative Kaltenbacher method by default, with tolerance `1e-5` and a user-overridable 100-iteration cap. Select `method="adjoint"` or `method="time_reversal"` for one-pass alternatives. |
+| Sources | Separable volume loads, marked-boundary loads, and independent sensor-array signals. Array-source `signals` are time-major with shape `(num_steps + 1, num_sensors)`. |
+| Imaging | `reconstruct_initial_pressure(...)` uses an iterative adjoint-gradient Tikhonov method (L-BFGS-B, or PETSc TAO in parallel) by default, with tolerance `1e-5` and a user-overridable 100-iteration cap. If the optimizer stops short of the tolerance (iteration cap or a failed line search) it returns the last iterate and emits `ReconstructionConvergenceWarning` with the optimizer's reason; `CaputoWismerInverseProblem.solve(...)` returns the full status instead. Select `method="adjoint"` or `method="time_reversal"` for one-pass alternatives. |
 | Attenuation | `"dissipative"` is the forward default. `"none"` gives lossless propagation. `"reversed"` requires a Helmholtz filter length to regularize high-frequency growth. |
 | Sensor adjoint | `SensorArray.adjoint_field(values)` is the spatial L2 adjoint of Gaussian sampling. `adjoint_covector(values)` is its exact coefficient-space transpose. |
-| Wave update | Without PML, `CaputoWismerModel` uses the centred update by default and therefore requires a CFL-safe `dt`. PML models default to an implicit first-order pressure and velocity update. `stiffness_theta` remains user-configurable. `CaputoWismerStepper` defaults to implicit stiffness. |
+| Wave update | Without PML, `CaputoWismerModel` uses the Newmark update with $\beta=$ `stiffness_theta` and $\gamma=1/2$: second order and free of numerical dissipation for every $\beta$, explicit for the default $\beta=0$ (CFL-limited) and unconditionally stable from $\beta=1/4$. The three-level start is second-order consistent. PML models advance the first-order pressure, velocity, and auxiliary system with the trapezoidal rule, which has no `stiffness_theta`. `CaputoWismerStepper` defaults to $\beta=1/4$. |
 | Boundary | Reflecting natural boundaries by default, marker-aware first-order impedance conditions, and a real auxiliary-field PML for box extensions in 2D or 3D. Sensors are independent of the mesh boundary. |
-| Adjoint | The exact discrete transpose includes heterogeneous density, impedance terms, PML auxiliary fields, and the coupled reversed-attenuation filter. Configured sources remain an affine offset to the initial-pressure map. |
+| Attenuation update | `CaputoWismerModel` centres the fractional term by averaging its memory sum over two time levels, so the coupled wave-attenuation update is second order in `dt` up to the modal interpolation error. `CaputoWismerStepper` evaluates the term at the end of each step like every `TimeMemoryStepper` residual. |
+| Adjoint | The exact discrete transpose includes heterogeneous density, impedance terms, PML auxiliary fields, the consistent start, the averaged attenuation, and the coupled reversed-attenuation filter. Configured sources remain an affine offset to the initial-pressure map. |
 | Parallelism | Forward propagation, PML, exact adjoints, time reversal, and iterative reconstruction support distributed meshes. Parallel reconstruction uses PETSc TAO. |
 
 `CaputoWismerStepper` uses `BirkSong(num_modes)` by default. Pass a
 tolerance-driven `SumOfExponentials` explicitly as `representation=`. Its
-centred wave scheme keeps its own linear modal interpolation, which the
+Newmark wave update keeps its own linear modal interpolation, which the
 `Recurrence` interpolant option does not change. See
 {doc}`examples/caputo-wismer-imaging` for the disk, ball, and BrainWeb vessel
 examples.
@@ -161,7 +164,7 @@ SpectralFractionalLaplacian(
 | --- | --- |
 | Realization | Fractional power of the discrete Dirichlet or Neumann Laplacian, $0<s<1$. |
 | Boundary | Omitting `bcs` gives natural homogeneous Neumann conditions. Complete homogeneous exterior Dirichlet conditions select the Dirichlet realization. |
-| Quadrature | `sinc_truncation_target` controls the sinc model estimate. Mesh resolution controls FE operator error. |
+| Quadrature | `sinc_truncation_target` controls the sinc model estimate for unit-scale eigenvalues; the achieved relative error grows like $\lambda_{\max}^{1-s}$ on finer meshes or smaller domains. Mesh resolution controls FE operator error. |
 | Cache | `stream` keeps two shifted solvers. `all` caches every shift. |
 | Solvers | Shift and adjoint mass solves have separate PETSc dictionaries. Defaults use LU for small reference problems. |
 | Diagnostics | Nodes, model estimate, setups, assemblies, solves, and reuse. |
@@ -183,14 +186,16 @@ RieszFractionalLaplacian(
 | Scope | Scalar CG1 or CG2 on affine 2D triangles or 3D tetrahedra, $0<s<1$, zero exterior extension. |
 | Boundary | Complete homogeneous `bcs` are required for $s\geq1/2$. |
 | Topology | Periodic and overlapping cell geometries are unsupported. |
+| 3D cost | The tetrahedron kernels are pure Python and numpy. On one core, `UnitCubeMesh(2, 2, 2)` assembles in about 4 minutes and `UnitCubeMesh(3, 3, 3)` in about half an hour; see {doc}`examples/spatial-operators`. |
 | Source evaluation | `endpoint` applies analytic boundary formulas everywhere. `hybrid` uses source-cell Gauss quadrature on admissible far pairs. Near pairs use the analytic edge formula in 2D, and boundary reduction with edge quadrature or Appell $F_1$ in 3D, according to projected separation. |
 | Source quadrature | `source_quadrature_degree` controls `hybrid`. It is inert under `endpoint`. |
-| Target quadrature | Default `boundary` degree 6 is singularity fitted, using edge sectors in 2D and face sectors in 3D. `ordinary` uses Duffy tensor Gauss. |
+| Target quadrature | Default `boundary` degree 6 is singularity fitted per edge sector in 2D and per face sector in 3D, with the trace jump fitted on exterior facets only. `ordinary` uses Duffy tensor Gauss. |
 | `matfree` | Uncompressed MPI backend with $O(N^2)$ work and replicated sources. |
 | `dense` | Uncompressed serial reference weak matrix. |
 | `hmatrix` | Serial or distributed hierarchy: uncompressed near field plus ACA-compressed admissible blocks. |
 | H-matrix controls | ACA tolerance, admissibility, and leaf size. |
 | Mass solve | Configurable, with CG/Jacobi as the default. |
+| Adjoint | Every backend applies the exact transpose directly; the distributed `hmatrix` runs its request/response exchange in reverse. An assembled (`aij`) Jacobian for any backend still probes the operator once per degree of freedom; use `mat_type="matfree"`. |
 | Diagnostics | Storage, timings, solves, blocks, ranks, and compression. |
 
 ## Periodic Fourier fractional Laplacian

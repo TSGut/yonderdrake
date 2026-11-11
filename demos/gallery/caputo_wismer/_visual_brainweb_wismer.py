@@ -254,7 +254,7 @@ def main(scenario: str) -> None:
     destination = output_directory(args.output)
     labels = None
     if communicator.rank == 0:
-        # Download and cache the phantom when absent.
+        # Only rank 0 touches the network and the cache directory.
         labels = load_brainweb_slice(
             destination / ".brainweb",
             slice_index=args.slice_index,

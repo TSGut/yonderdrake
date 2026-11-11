@@ -2,10 +2,15 @@ PYTHON ?= python
 MPIEXEC ?= mpiexec
 MPIEXEC_FLAGS ?=
 
-.PHONY: clean coverage docs lint mpi mpi-2 mpi-4 tests
+.PHONY: clean coverage docs lint mpi mpi-2 mpi-4 tests visuals
 
 docs:
 	$(MAKE) -C docs html
+
+# Regenerates the checked-in conceptual figures; see the script's docstring
+# for what each figure needs.
+visuals:
+	$(PYTHON) docs/generate_visuals.py
 
 tests:
 	$(PYTHON) -m pytest -m "not parallel and not performance"
@@ -53,11 +58,14 @@ mpi-2:
 mpi-4:
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 4 $(PYTHON) -m pytest tests/integration/test_periodic_mpi.py::test_distributed_periodic_four_ranks
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 4 $(PYTHON) -m pytest tests/integration/test_spectral_mpi.py::test_distributed_spectral_four_ranks
+	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 4 $(PYTHON) -m pytest tests/integration/test_spectral_mpi.py::test_exterior_bcs_validate_collectively_four_ranks
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 4 $(PYTHON) -m pytest tests/integration/test_riesz_mpi.py::test_distributed_matfree_four_ranks
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 4 $(PYTHON) -m pytest tests/integration/test_riesz_mpi.py::test_distributed_hmatrix_four_ranks
+	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 4 $(PYTHON) -m pytest tests/integration/test_riesz_mpi.py::test_exterior_bcs_validate_collectively_four_ranks
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 4 $(PYTHON) -m pytest tests/integration/test_checkpoint_file.py::test_checkpoint_file_restart_four_ranks
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 4 $(PYTHON) -m pytest tests/integration/test_full_history.py::test_checkpoint_file_restart_four_ranks
 
 lint:
 	$(PYTHON) -m ruff check .
+	$(PYTHON) -m ruff format --check .
 	$(PYTHON) -m mypy

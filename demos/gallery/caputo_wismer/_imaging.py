@@ -141,6 +141,3 @@ def normalized_array(values: Any) -> np.ndarray:
     maximum = float(np.max(np.abs(values), initial=0.0))
     return values if maximum == 0.0 else values / maximum
 
-
-def normalized_values(field: Any) -> np.ndarray:
-    return normalized_array(field.dat.data_ro)

@@ -36,6 +36,7 @@ stepper = irksome.TimeStepper(
         "mat_type": "matfree",
         "snes_type": "ksponly",
         "ksp_type": "gmres",
+        "pc_type": "none",
     },
 )
 stepper.advance()
@@ -43,11 +44,12 @@ stepper.advance()
 
 Irksome transforms `Dt(u)`. The external operator supplies its action and
 derivative. Use a matrix-free Jacobian for this composition, as in the example
-above.
+above, together with a preconditioner that does not need the assembled
+matrix: PETSc's default Jacobi preconditioner asks the matrix-free operator
+for its diagonal and fails.
 
-Irksome is optional and supplies the classical time integrator. Use
-`TimeMemoryStepper` to evolve a residual containing a fractional time
-marker. The
+Irksome is optional. Use `TimeMemoryStepper` instead when the residual
+contains a fractional time marker. The
 {doc}`../gallery/index` shows both compositions.
 
 See the [Irksome repository](https://github.com/firedrakeproject/Irksome) for

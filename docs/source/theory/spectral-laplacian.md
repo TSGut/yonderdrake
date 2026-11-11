@@ -26,8 +26,10 @@ integral representation of $A_h^s$ with sinc quadrature, which turns each
 application into a sum of shifted elliptic solves that stay distributed.
 
 - `sinc_truncation_target` controls the **quadrature model only**. It is a
-  truncation estimate for the sinc rule. Mesh resolution controls the
-  finite-element error. Targets below meaningful `float64` precision are clamped with a
+  truncation estimate for the sinc rule at unit-scale eigenvalues, not a
+  relative accuracy on the discrete spectrum: the achieved error grows like
+  $\lambda_{\max}^{1-s}$ on finer meshes or smaller domains. Mesh resolution
+  controls the finite-element error. Targets below meaningful `float64` precision are clamped with a
   warning. Requests requiring more than 100,000 nodes are rejected.
 - `shift_cache` trades setup cost against memory: `"stream"` keeps two shifted
   solvers, `"all"` caches one matrix and KSP per shift.

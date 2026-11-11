@@ -56,9 +56,13 @@ data = result.sensor_data
 
 `result.final_pressure` is the final field. Pass `record_history=True` to
 retain every pressure field in `result.field_history`. Models without PML use
-the centred wave update by default, so `dt` must satisfy the usual finite
-element wave CFL restriction. Set `stiffness_theta` between zero and one to
-move the spatial stiffness into the implicit solve.
+the Newmark update with $\beta=$ `stiffness_theta` and $\gamma=1/2$. The
+default $\beta=0$ is the explicit central difference, so `dt` must satisfy the
+usual finite element wave CFL restriction; $\beta\ge1/4$ is unconditionally
+stable. Every $\beta$ gives a second-order update without numerical
+dissipation, so any observed decay comes from the fractional attenuation, the
+impedance boundaries, or the PML. The fractional term is centred in time too,
+by averaging its memory sum over two levels.
 
 ## Sensors
 
@@ -117,7 +121,8 @@ driven_model = CaputoWismerModel(
 ```
 
 Volume and boundary sources enter the weak load directly. An array source
-uses the exact transpose of sensor sampling. This is useful for controlled
+uses the exact transpose of sensor sampling. Its `signals` array is
+time-major, with shape `(num_steps + 1, num_sensors)`. This is useful for controlled
 emission and sensor-trace backpropagation.
 
 ## Open boundaries
@@ -135,6 +140,16 @@ uses the condition. A `CaputoWismerSource.boundary(...)` supplies $g$.
 
 For an open-domain calculation, extend the mesh beyond the physical region
 and place a perfectly matched layer in the extension.
+[visual_caputo_wismer_open_domain_imaging.py](https://github.com/TSGut/yonderdrake/blob/main/demos/gallery/caputo_wismer/visual_caputo_wismer_open_domain_imaging.py)
+runs a complete open-domain reconstruction:
+
+```{figure} ../_static/gallery/caputo-wismer-open-domain-imaging.png
+:alt: Open-domain Caputo-Wismer reconstruction with a perfectly matched layer
+:class: doc-figure
+
+True source, reconstruction, and sensor data for an open-domain problem whose
+mesh extension carries a perfectly matched layer.
+```
 
 ```python
 from yonderdrake.applications import CaputoWismerPML
@@ -159,10 +174,12 @@ model = CaputoWismerModel(
 The outer mesh bounds define the end of the layer. The interior bounds define
 where directional damping begins. Use a homogeneous bath material throughout
 the layer and choose its speed as `reference_speed`. The real-valued auxiliary
-differential equation formulation works in 2D and 3D. PML models use an
-implicit first-order pressure and velocity update. They add one directional
-field per spatial axis and, in 3D, one pressure-integral field. These fields
-participate in the exact discrete adjoint.
+differential equation formulation works in 2D and 3D. PML models advance
+the first-order pressure, velocity, and auxiliary system with the trapezoidal
+rule, which is second order, unconditionally stable, and free of numerical
+dissipation; `stiffness_theta` does not apply to them. They add one
+directional field per spatial axis and, in 3D, one pressure-integral field.
+These fields participate in the exact discrete adjoint.
 
 PML reduces outgoing reflections but costs more than the scalar pressure
 update. A first-order impedance boundary is useful when the mesh cannot be
@@ -203,7 +220,9 @@ The iterative method uses a scaled adjoint warm start, positivity by default,
 and a 100-iteration safety cap. It stops earlier when the optimizer reaches
 the default tolerance of `1e-5`. Both defaults are user-overridable. The
 result records convergence, objective history, function evaluations, and
-forward and adjoint timings.
+forward and adjoint timings. `reconstruct_initial_pressure` returns the last
+iterate whether or not the tolerance was met and emits
+`ReconstructionConvergenceWarning` with the optimizer's reason when it was not.
 
 `method="adjoint"` applies a single exact discrete transpose. It is useful as
 a quick image and as a diagnostic, but it does not minimize the sensor misfit.
@@ -228,8 +247,13 @@ compensated_time_reversal = time_reverse_sensor_data(
 )
 ```
 
-Lossless time reversal removes the attenuation term during backpropagation.
-Attenuation compensation reverses its sign. That inverse evolution amplifies
+Both variants are adjoint-type images: the traces are weighted by the same
+trapezoid rule as the misfit in `CaputoWismerInverseProblem` and backpropagated
+through the exact transpose of a modified model, so on a model without
+attenuation `compensate_attenuation=False` returns the same field as
+`method="adjoint"`. Lossless time reversal removes the attenuation term
+during backpropagation. Attenuation compensation reverses its sign. That
+inverse evolution amplifies
 high spatial frequencies, so Yonderdrake applies a self-adjoint Helmholtz
 filter to the complete implicit and explicit attenuation action at every
 step. The filter is part of the coupled solve and its exact transpose. A

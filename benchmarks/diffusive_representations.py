@@ -27,7 +27,6 @@ from yonderdrake import (
 )
 from yonderdrake.time.coefficients import (
     oscillator_coefficients,
-    quadratic_recurrence_coefficients,
     recurrence_coefficients,
 )
 
@@ -461,11 +460,8 @@ def _modal_update_workload(
     num_steps: int,
     field_size: int,
     time_step: float = 0.01,
-    interpolant: str = "linear",
 ) -> float:
     """Run spectrum setup and the representation-dependent memory updates."""
-    if interpolant not in {"linear", "quadratic"}:
-        raise ValueError("interpolant must be 'linear' or 'quadratic'")
     coordinates = np.linspace(0.0, 1.0, field_size, dtype=np.float64)
     checksum = 0.0
     for alpha in alphas:
@@ -503,31 +499,13 @@ def _modal_update_workload(
             checksum += float(np.sum(spectrum.weights @ position))
             continue
 
-        if interpolant == "quadratic":
-            _, startup_interpolation, _ = recurrence_coefficients(spectrum, time_step)
-            decay, interpolation, old_interpolation, _, _ = (
-                quadratic_recurrence_coefficients(
-                    spectrum,
-                    time_step,
-                    previous_step_size=time_step,
-                )
-            )
-        else:
-            decay, interpolation, _ = recurrence_coefficients(spectrum, time_step)
-            startup_interpolation = interpolation
-            old_interpolation = np.zeros_like(interpolation)
+        decay, interpolation, _ = recurrence_coefficients(spectrum, time_step)
         modes = np.zeros((spectrum.rates.size, field_size))
         previous = np.zeros(field_size)
-        penultimate = np.zeros(field_size)
         for step in range(1, num_steps + 1):
             current = np.sin(0.013 * step + coordinates)
             modes *= decay[:, None]
-            if interpolant == "quadratic" and step > 1:
-                modes += interpolation[:, None] * (current - previous)
-                modes += old_interpolation[:, None] * (previous - penultimate)
-            else:
-                modes += startup_interpolation[:, None] * (current - previous)
-            penultimate = previous
+            modes += interpolation[:, None] * (current - previous)
             previous = current
         checksum += float(np.sum(spectrum.weights @ modes))
     return checksum
@@ -1138,7 +1116,7 @@ def plot_diethelm2008_refinement(
     node_counts: tuple[int, ...] = (8, 16, 32, 64, 128, 256),
     dpi: int = 220,
 ) -> Path:
-    """Plot Diethelm2008-2008 error as its Gauss-Jacobi rule is refined."""
+    """Plot Diethelm2008 error as its Gauss-Jacobi rule is refined."""
     matplotlib, plt = _pyplot()
     if not node_counts or any(
         isinstance(count, bool) or not 1 <= count <= 256 for count in node_counts

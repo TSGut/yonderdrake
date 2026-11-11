@@ -49,8 +49,8 @@ $$
 The complete residual is evaluated at $t_{n+\sigma}$. Yonderdrake therefore
 replaces an ordinary occurrence of the solution by
 $\sigma u_{n+1}+(1-\sigma)u_n$ and replaces the symbolic time by
-$t_n+\sigma h$. The fractional marker and every other term consequently use
-the same offset equation.
+$t_n+\sigma h$. The fractional marker and every other term then share the
+same offset equation.
 
 The method is second order on smooth solutions and usually retains better
 accuracy than uncorrected high-order formulas near a weak initial singularity.
@@ -76,15 +76,36 @@ The principal controls are:
 
 | Control | Meaning |
 | --- | --- |
-| `target_error` | Selects the default number of contour nodes |
+| `target_error` | Relative accuracy of every contour weight; selects the default number of contour nodes |
 | `nodes_per_level` | Explicit contour quadrature size per dyadic level |
 | `direct_steps` | Number of recent increments kept exact |
 | `num_levels` | Dyadic depth, supporting at most $2^{\mathtt{num\_levels}}-1$ steps |
 | `contour` | Currently the published `"talbot"` contour |
 
+A block of $2^\ell$ increments is consulted only while its content is between
+$\max(\mathtt{direct\_steps},2^{\ell+1})+1$ and
+$\max(6\cdot 2^\ell,\mathtt{direct\_steps}+2^{\ell+1})-1$ steps old;
+`FastObliviousCQ.contour_ages(level)` returns these bounds. Each level's
+Talbot contour is sized for exactly that age range: it crosses the real axis
+where the BDF1 resolvent power at the oldest age has grown by $e^{8}$, but no
+closer than $0.3/h$ to the resolvent pole at $1/h$. With the default node
+count the relative error of every weight stays below `target_error` on every
+level for all $\alpha\le 0.9$; the `contour_spectrum` metadata records the
+age range and the contour parameters. Relative errors below $10^{-8}$ are not
+attainable in double precision on the far levels, where the weights
+themselves are tiny, so `target_error` is bounded below by that value. A
+short `direct_steps` makes the youngest contour age small and raises the
+default node count needed to truncate the contour tails.
+
 The method requires a uniform timestep. Increase `nodes_per_level` to check
 contour convergence independently of timestep convergence. Increase
 `num_levels` before a run if its configured maximum step count is too small.
+
+All three direct methods discretize only the Caputo part. A Riemann-Liouville
+marker adds its initial-trace term $u(t_0)(t-t_0)^{-\alpha}/\Gamma(1-\alpha)$
+in closed form, exactly as the diffusive paths do, so the convolution weights
+never act on the constant $u_0$ and the stated orders carry over to
+Riemann-Liouville problems with a classical trace.
 
 To choose between these and the diffusive representations, see
 {doc}`../methods`.

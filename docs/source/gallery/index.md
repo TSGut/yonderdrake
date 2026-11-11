@@ -1,9 +1,10 @@
 # Gallery
 
-Larger applications producing animations or figures and replot-ready CSV
-data. Every entry says what to watch for as the solution evolves and decays.
-
-Every entry is an ordinary Python script with a `main()` function. The scripts
+Larger applications that produce animations, figures, and replot-ready CSV
+data. The animations and figures below are checked in; the CSV files are
+generated output, written beside them when you run a script, and are not
+part of the repository. Each is an ordinary Python script with a `main()`
+function. The scripts
 live in the repository rather than the installed package, so clone it to run
 them, then use the Python interpreter from an active Firedrake environment
 containing the plotting extra:
@@ -13,9 +14,12 @@ git clone https://github.com/TSGut/yonderdrake.git
 cd yonderdrake
 python -m pip install '.[visual]'
 python demos/gallery/<script>.py
+python demos/gallery/caputo_wismer/<script>.py
 ```
 
-Outputs land in `demos/demo-output/`. Data setup and parallel execution for
+The snowflake and monotile demos also need
+[Irksome](https://www.firedrakeproject.org/Irksome/index.html) for their
+classical time integration. Outputs land in `demos/demo-output/`. Data setup and parallel execution for
 the head demos are described in {doc}`data-and-mpi`. Use
 {doc}`../examples/refining` before treating a result quantitatively.
 
@@ -108,7 +112,7 @@ These four run distributed. See {doc}`data-and-mpi`.
       <source src="../_static/gallery/caputo-wismer-skullball-pulse.mp4" type="video/mp4">
       <a href="../_static/gallery/caputo-wismer-skullball-pulse.mp4">Download the skull-ball pulse animation.</a>
     </video>
-    <figcaption>Skull-ball pulse: the self-contained layered geometry isolates the material-model comparison.</figcaption>
+    <figcaption>Skull-ball pulse: a synthetic layered ball, so the only difference between panels is the material model.</figcaption>
   </figure>
   <figure class="doc-video">
     <video autoplay controls loop muted playsinline preload="metadata"
@@ -139,7 +143,7 @@ inversion with the correct heterogeneous anatomy and a homogenized material
 assumption. The lower row uses the heterogeneous anatomy to compare lossless
 backpropagation with regularized reverse attenuation. Each reconstruction is
 scaled within the brain for visibility. The relative error and recovered peak
-retain the physical amplitude comparison, with lower error being better.
+are computed on the unscaled amplitudes.
 ```
 
 ```{figure} ../_static/gallery/caputo-wismer-ball-imaging-comparison.png
@@ -151,8 +155,8 @@ The self-contained layered ball uses the same vessel-source experiment with a
 circular sensor array. The middle row isolates the effect of using the correct
 layered material map. The lower row compares lossless and compensated
 backpropagation through that map. Each reconstruction is scaled inside the
-tissue region for visibility. The relative error and recovered peak retain the
-physical amplitude comparison, with lower error being better.
+tissue region for visibility. The relative error and recovered peak are
+computed on the unscaled amplitudes.
 ```
 
 ## Fractional space
@@ -189,8 +193,8 @@ $$
 
 The blue start is the source and the black goal star is the sink. The forcing
 has zero integral. The classical and spectral operators use reflecting walls,
-and their potentials have zero mean. The zero-exterior Riesz operator retains
-its zero-exterior realization. The classical construction is inspired by
+and their potentials have zero mean. The Riesz operator keeps its zero
+exterior, so its walls do not reflect. The classical construction is inspired by
 [Connolly, Burns, and Weiss][maze-paper] and the
 [FiniteVolumeMethod.jl maze tutorial][finite-volume-maze].
 
@@ -198,7 +202,7 @@ The classical flux $-\nabla u$ follows the unique connected route from start
 to goal and vanishes in dead ends. The spectral field follows the topology of
 the Neumann Laplacian but redistributes the response nonlocally. The zero-exterior
 Riesz field can couple corridors that are close in Euclidean space but
-separated by a wall. The plots show $|\nabla u|$, which reveals where each
+separated by a wall. The plots show $|\nabla u|$, that is, where each
 equilibrium field changes through the maze.
 
 ```{figure} ../_static/gallery/fractional-maze.png

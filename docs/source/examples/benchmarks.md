@@ -7,15 +7,16 @@ Performance drivers warm each application or operator once before recording
 cases, then time long enough to avoid reporting sub-millisecond single-call
 noise.
 
-The [benchmark sources and recorded CSV data](https://github.com/TSGut/yonderdrake/tree/main/benchmarks)
-are available for reproducing the figures or making a comparison on different
-hardware.
+The [benchmark sources](https://github.com/TSGut/yonderdrake/tree/main/benchmarks)
+reproduce the figures and write their measurements as CSV files for a
+comparison on different hardware. Run them from the repository root with
+`python -m benchmarks.<script>`.
 
 | Question | Measurement | Practical consequence |
 | --- | --- | --- |
 | How many memory modes are enough? | Error against analytic fractional derivatives with no timestep or PDE error | Increase $L$ until the quantity of interest stops changing, then refine the timestep |
 | What controls time-stepping cost? | Setup and steady cost while varying $h$, $\Delta t$, and $L$ separately | Mesh size controls each solve, $L$ controls memory work and storage, and $\Delta t$ controls how many solves are needed |
-| How accurate are the spatial numerical controls? | Error against an analytic spectral power or an over-resolved Riesz action | Tighten the operator control until its error is below the mesh error |
+| How accurate is the spectral sinc control? | Error against an analytic fractional eigenvalue power | Tighten the sinc target until its error is below the mesh error |
 | What is paid once and what is paid repeatedly? | First application and cached application timings | Setup matters for short jobs, while repeated cost matters for long integrations and inverse problems |
 | Which Riesz backend fits the problem? | Construction, application, storage, and agreement with dense assembly | Matrix-free avoids storage, H-matrices trade compression error and setup for faster reuse, and dense assembly is a small-problem reference |
 
@@ -103,7 +104,8 @@ so differences in total application runtime will be smaller.
 The representation comparison above isolates spectrum error. The end-to-end
 comparison below measures actual
 Firedrake solves for the manufactured solutions $u(t)=t^2$ and
-$u(t)=t^\alpha$, including construction, history updates, and linear solves.
+$u(t)=t^\alpha$ with $\alpha=1/2$, including construction, history updates,
+and linear solves.
 The reference budget is the mean wall time of fixed 100-mode Birk-Song and
 Diethelm 2008 runs. Each run advances 500 timesteps with $\Delta t=0.001$ over
 $0 \leq t \leq 0.5$. Every other family uses the same time grid and is tuned
@@ -219,23 +221,23 @@ measured numerical error.
 
 For the spectral operator, the sinc truncation target controls the number of
 shifted elliptic solves. Tightening it reduces the error against a known
-fractional eigenvalue power. For the Riesz operator, increasing the target
-quadrature degree reduces the error against an over-resolved Galerkin action.
+fractional eigenvalue power.
 
 ```{figure} ../_static/benchmarks/spatial-operator-accuracy.png
-:alt: Accuracy under spectral sinc-target and Riesz quadrature refinement
+:alt: Spectral sinc-representation error under truncation-target refinement
 :class: doc-figure
 :target: ../_static/benchmarks/spatial-operator-accuracy.png
 
-Numerical-control error on fixed meshes. These curves do not include a mesh
-refinement study.
+Sinc-representation error over eigenvalues between $10^{-2}$ and $10^{2}$ at
+$s=0.58$. This curve measures the quadrature model alone and includes no mesh
+refinement.
 ```
 
-The seven-point spectral sequence behaves like an accuracy request in this
-test, with the observed error falling as the requested target is tightened.
-Riesz target quadrature is shown at six degrees. It converges more gradually
-and becomes increasingly expensive. In both cases, further refinement is
-useful only while this error is large enough to affect the final solution.
+Across the seven targets the observed error falls as the target is tightened,
+so the control works as an accuracy request in this test. Further refinement
+is useful only while this error is large enough to affect the final solution. The Riesz target quadrature has no comparable scalar reference: its
+accuracy is measured against the independent high-precision integrals in the
+verification tests instead.
 
 The periodic Fourier operator has no quadrature control. Its accuracy is set
 by the resolution of the uniform periodic grid, and its action uses a
@@ -244,8 +246,8 @@ range and the FFT work.
 
 ### Mesh and operator scaling
 
-The scaling comparison uses the irregular-island geometry and population
-field from the habitat example. The mesh panel compares repeated spectral and
+The scaling comparison uses an irregular-island geometry with a smooth
+population-like field. The mesh panel compares repeated spectral and
 matrix-free Riesz actions at six mesh resolutions. The other panels hold the
 mesh fixed and use six values of each operator-specific numerical control.
 
@@ -263,11 +265,9 @@ The spectral operator pays for shifted elliptic solvers during setup and then
 reuses them. A tighter sinc target adds shifts, so setup grows more strongly
 than a cached application. The Riesz action evaluates a nonlocal integral, so
 both mesh refinement and higher target quadrature increase repeated work
-substantially. Across the six plotted meshes, its measured application time
-rises from 1.9 seconds at 25 degrees of freedom to 73.8 seconds at 121 degrees
-of freedom. These operators define different boundary and exterior problems,
-so the timing comparison is useful after the required mathematical realization
-has been chosen.
+substantially. The two operators solve different boundary and exterior
+problems, so choose the realization the model needs first and compare timings
+after.
 
 ### Riesz storage and reuse
 
@@ -291,10 +291,15 @@ hierarchical storage at seven separated-patch problem sizes.
 
 Matrix-free agrees with dense assembly to floating-point precision in this
 study. The H-matrix error follows from compression and remains below
-$10^{-5}$ for the tested tolerance. Its construction is cheaper than dense
-assembly and its repeated action is much cheaper than recomputing the
-matrix-free integral. The crossover depends on problem geometry, tolerance,
-mesh size, and how often the operator is applied.
+$10^{-5}$ for the tested compression tolerance of $10^{-3}$ with target
+quadrature degree 2 and leaf size 4. Its repeated action is much cheaper
+than recomputing the matrix-free integral. At these sizes its construction
+costs more than dense assembly: dense assembly and the matrix-free action
+sweep the cell pairs in large kernel batches, while the adaptive cross
+approximation samples rows and columns one at a time, so the H-matrix only
+pays off where dense storage does not fit or the operator is applied many
+times. The crossover depends on problem geometry, tolerance, mesh size, and
+how often the operator is applied.
 
 (memory-storage)=
 ## Storage

@@ -45,6 +45,5 @@ overlapping, and higher-order spaces are rejected before the operator can be
 assembled. The same reconstruction and Fourier kernel are used in 1D, 2D,
 and 3D, on either serial or distributed Firedrake fields.
 
-The operator supports serial and MPI execution in 1D, 2D, and 3D.
 `diagnostics()` reports the logical shape, physical lengths, spacing, rank
 count, backend, and application count.

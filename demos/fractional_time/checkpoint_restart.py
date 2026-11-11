@@ -46,11 +46,14 @@ def main() -> None:
     parser.add_argument(
         "--checkpoint",
         type=Path,
-        default=Path("fractional-time-restart.h5"),
+        default=Path("demos/demo-output/fractional-time-restart.h5"),
     )
     args = parser.parse_args()
 
     mesh = UnitIntervalMesh(4, name="restart_mesh")
+    if mesh.comm.rank == 0:
+        args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    mesh.comm.barrier()
     u, t, dt, stepper = make_stepper(mesh, 1.0)
     stepper.advance()
     t.assign(t + dt)

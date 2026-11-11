@@ -1,7 +1,24 @@
 # Fractional space
 
 All three spatial operators are external UFL operators. Build one and use it
-as an ordinary term.
+as an ordinary term. Each supplies its action matrix-free, so every solve
+whose residual contains one needs `mat_type="matfree"` and a preconditioner
+that does not assemble the Jacobian, for example
+
+```python
+solver_parameters = {
+    "snes_type": "ksponly",
+    "mat_type": "matfree",
+    "ksp_type": "gmres",
+    "pc_type": "python",
+    "pc_python_type": "firedrake.MassInvPC",
+}
+```
+
+passed to `TimeMemoryStepper`, `irksome.TimeStepper`, or `fd.solve`. With
+Firedrake's default assembled Jacobian the operator is probed once per degree
+of freedom and the default preconditioner then fails. See
+{doc}`solvers-and-mpi`.
 
 (spectral-vs-riesz)=
 ## Choosing a spatial realization
@@ -92,19 +109,26 @@ are listed in {doc}`../api`.
 A three-dimensional problem uses the same interface:
 
 ```python
-mesh = fd.UnitCubeMesh(12, 12, 12)
-V = fd.FunctionSpace(mesh, "CG", 2)
+mesh = fd.UnitCubeMesh(2, 2, 2)
+V = fd.FunctionSpace(mesh, "CG", 1)
 x, y, z = fd.SpatialCoordinate(mesh)
 u = fd.Function(V).interpolate(x * (1 - x) * y * (1 - y) * z * (1 - z))
 bc = fd.DirichletBC(V, 0.0, "on_boundary")
-Lu = RieszFractionalLaplacian(
-    u, 0.7, bcs=bc, assembly="hmatrix", compression_tolerance=1e-8,
-)
+Lu = RieszFractionalLaplacian(u, 0.7, bcs=bc, assembly="dense")
 ```
 
-The integral geometry is substantially more expensive in 3D. The H-matrix
-backend is intended for larger meshes because it compresses interactions
-between well-separated basis-function supports. Refine
+The 3D kernels are verified but slow: the tetrahedron boundary reduction and
+its Appell $F_1$ edge primitives are pure Python and numpy. On one core at the
+default target degree, the 48-cell mesh above takes about 4 minutes to
+assemble densely and about 1 minute per matrix-free apply; the 162 cells of
+`UnitCubeMesh(3, 3, 3)` take about 7 minutes per matrix-free apply and
+roughly half an hour to assemble. Once assembled, a `dense` or `hmatrix`
+operator applies in milliseconds, so assemble once and reuse the operator
+across time steps. The H-matrix backend compresses interactions between
+well-separated supports and is the right storage for larger meshes, but it
+does not reduce the per-pair kernel cost that dominates today. A compiled
+kernel is the planned route to 3D problems of practical size; until then
+treat 3D as a verification and small-problem capability. Refine
 `compression_tolerance` separately from `target_quadrature_degree`.
 
 The {ref}`Koch snowflake <fractional-snowflake-gallery>` and

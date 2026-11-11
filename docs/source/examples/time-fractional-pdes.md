@@ -47,8 +47,8 @@ stepper = TimeMemoryStepper(F, Diethelm2008(32), t, dt, u, bcs=bc)
 [visual_time_derivative_dragon_wave.py](https://github.com/TSGut/yonderdrake/blob/main/demos/gallery/caputo_wismer/visual_time_derivative_dragon_wave.py).
 
 The last term is $-b\Delta(D_C^\alpha u)$. The classical Laplacian stays
-outside the marker, which is justified in
-{doc}`../theory/time-derivatives`. `RiemannLiouvilleDerivative` uses the same
+outside the marker; {doc}`../theory/time-derivatives` explains why.
+`RiemannLiouvilleDerivative` uses the same
 weak form and adds its exact trace term.
 
 ## Several materials at once

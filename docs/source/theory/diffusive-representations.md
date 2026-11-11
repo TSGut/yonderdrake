@@ -47,10 +47,10 @@ $$
 \,\frac{\phi(t,\lambda(x))}{(1+x)^{p}}\,dx ,
 $$
 
-a Jacobi weight against a smooth remainder, which is what makes the rule
-converge geometrically rather than at the root-exponential rate the
-semi-infinite constructions achieve. Both exponents exceed $-1$ for every
-$p>0$ and every $\alpha\in(0,1)$.
+a Jacobi weight against a smooth remainder. The rule therefore converges
+geometrically, where the semi-infinite constructions converge only
+root-exponentially. Both exponents exceed $-1$ for every $p>0$ and every
+$\alpha\in(0,1)$.
 
 That exponent sets how many decades of relaxation rate a given mode count
 spans, so a larger $p$ reaches further but resolves each decade less finely.
@@ -73,10 +73,9 @@ $\sigma=\rho=p$ recovering `Cayley(n, power=p)`. Larger $\sigma$ extends the
 long-memory end and larger $\rho$ the short-memory end, so the two can be
 tuned against each other.
 
-`Jacobi` is an expert option. Its parameters are supplied manually and should
-be chosen by measuring kernel error across the time interval and orders the
-problem needs, because the diagonal calibration that `Cayley` uses does not obviously
-carry over. At each order the pair is rejected when
+`Jacobi` is an expert option. Choose its parameters by measuring kernel error
+over the time interval and orders the problem needs; the diagonal calibration
+that `Cayley` uses does not carry over to the asymmetric case. At each order the pair is rejected when
 $\sigma\alpha+\rho(1-\alpha)=1$, where the recurrence degenerates.
 
 Recommended mode counts and hard ceilings are listed in {doc}`../api`. The
@@ -154,11 +153,11 @@ stepper = TimeMemoryStepper(
 ```
 
 The formulation is selected automatically when `formulation` is omitted.
-Ordinary SDR converges only as $O(m^{\alpha-1})$. Fixed-problem comparisons
-against `FullHistory` also show persistent, oscillatory long-time error because
-the modes do not contract. It is included for reproducing and comparing
-literature methods. `TimeMemoryStepper` supports it. The Caputo-Wismer
-application layer supports the positive-rate representations.
+`SineDiffusive` converges only as $O(m^{\alpha-1})$. Fixed-problem
+comparisons against `FullHistory` also show persistent, oscillatory long-time
+error because the modes do not contract. It is included for literature
+comparisons. `TimeMemoryStepper` supports it; the Caputo-Wismer application
+layer does not, since it accepts only positive-rate representations.
 
 ## Refining a representation
 

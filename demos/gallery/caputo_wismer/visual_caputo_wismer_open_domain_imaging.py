@@ -186,7 +186,6 @@ def main() -> None:
         dt=args.dt,
         num_steps=num_steps,
         num_modes=args.modes,
-        stiffness_theta=1.0,
         solver_parameters=_solver_parameters(communicator.size > 1),
     )
     propagation = model.propagate(initial, record_history=True)

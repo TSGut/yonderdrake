@@ -28,6 +28,21 @@ $$
 The target integrand is singular at $\partial\Omega$. The default
 boundary-sector Gauss-Jacobi target rule resolves this singularity. `target_quadrature_degree` controls it, and
 `target_quadrature_rule="ordinary"` selects a Duffy tensor-Gauss alternative.
+The rule splits each element into centroid-to-facet sectors and fits each
+sector to the power of the distance to its own facet. Across an interior
+facet the piecewise polynomial has a kink, so the integrand behaves like
+$\mathrm{dist}^{1-2s}$, which is singular only for $s\geq1/2$ and is fitted
+there. On a facet of $\partial\Omega$ without a trace condition and with
+$s<1/2$ the zero extension jumps and the integrand behaves like
+$\mathrm{dist}^{-2s}$; those sectors, and only those, are fitted to the jump.
+The weights are exact for their singular family in every sector and are not
+rescaled. Fitting the jump on exterior facets only, rather than on every
+facet of a boundary element, is 3-8 times more accurate on assembled CG1 and
+CG2 operators at $s=0.25$ and $s=0.4$, and unlike the uniform rule it keeps
+converging in `target_quadrature_degree`; fitting the positive cusp exponent
+$1-2s$ on interior facets below $s=1/2$ measured worse than a plain Gauss
+sector and is not done. Convergence remains algebraic because the kernel is
+not a pure power of one distance.
 
 Complete homogeneous `bcs` are **required** for $s\geq1/2$, because a
 nonzero trace has infinite zero-extension energy. Below $1/2$ no trace is
@@ -39,7 +54,7 @@ For a CG1 or CG2 polynomial on one affine simplex, extended by zero, the
 endpoint route removes the source singularity analytically. The divergence
 theorem reduces the volume integral to its boundary. Triangle sources reduce
 to analytic edge integrals. Tetrahedral sources reduce to triangular-face
-integrals whose radial direction is integrated analytically as their remaining
+integrals; the radial direction is integrated analytically, and the remaining
 edge integrals have Appell $F_1$ primitives. For an affine triangle polynomial
 $p$,
 
@@ -65,7 +80,7 @@ tetrahedron faces and the normalization $C_{3,s}$.
 
 `source_quadrature_degree` controls the Gauss rule for `hybrid` and has no
 numerical effect under `endpoint`. The admissibility parameter determines the
-near and far split. At a high level, `hybrid` uses:
+near and far split. `hybrid` uses:
 
 ```text
 2D
@@ -89,8 +104,8 @@ near and far split. At a high level, `hybrid` uses:
 `hmatrix` compresses admissible far-field blocks with adaptive cross
 approximation, following
 [Bebendorf (2000)](https://doi.org/10.1007/PL00005410). `compression_tolerance`,
-`admissibility`, and `leaf_size` control it. This is particularly useful in 3D,
-where dense storage and uncompressed pairwise work become expensive quickly.
+`admissibility`, and `leaf_size` control it. Dense storage and uncompressed
+pairwise work grow fastest in 3D, so `hmatrix` matters most there.
 
 Source quadrature, target quadrature, and compression have independent error
 controls. `diagnostics()` reports the selected source mode, source and target

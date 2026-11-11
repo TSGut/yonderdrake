@@ -9,7 +9,7 @@ quadrature, and `AlikhanovL21Sigma` when the offset second-order PDE formula is
 appropriate. Use fast-oblivious CQ for long uniform-grid histories where its
 logarithmic scaling outweighs its contour-state constants.
 
-`Diethelm2008` is its direct alternative for narrow rate spans.
+`Diethelm2008` is the alternative to `BirkSong` for narrow rate spans.
 `SumOfExponentials` is a supported alternative when the time interval and an
 absolute kernel tolerance are known in advance. The remaining diffusive
 representations are for literature comparisons. For single-exponential
@@ -17,8 +17,8 @@ memory, see {doc}`examples/exponential-memory`.
 
 ## Spatial operators
 
-The three spatial operators are different realizations, not interchangeable
-discretizations. The model determines which one applies. See
+The three spatial operators are three different operators. The model fixes
+which one applies. See
 {ref}`choosing a spatial realization <spectral-vs-riesz>`.
 
 (method-map)=

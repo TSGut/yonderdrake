@@ -20,7 +20,6 @@ $$
 This is one mode of the
 {ref}`diffusive representation <diffusive-representations>` used on its own.
 Its bounded kernel decays on one timescale and does not follow a power law.
-Yonderdrake exposes it as fading memory.
 
 ## Exactness
 
@@ -59,8 +58,8 @@ Its rational transfer function is a one-pole high-pass filter. See
 [Ortigueira and Machado (2018)](https://doi.org/10.1016/j.cnsns.2017.12.001).
 Power-law kernels use the representations described under
 {ref}`Caputo and Riemann-Liouville derivatives <time-derivatives>` and are
-selected with `CaputoDerivative`. Refining the exponential model preserves its
-one-timescale kernel.
+selected with `CaputoDerivative`. No refinement turns the exponential model
+into a power-law kernel.
 
 ## Stepping
 

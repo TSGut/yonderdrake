@@ -96,7 +96,9 @@ F = (
 
 A localized field spreading through a Y-shaped domain under a Caputo time
 derivative and an ordinary spatial Laplacian. The field lives on a 2D domain,
-but only the time derivative is fractional in this example.
+but only the time derivative is fractional in this example. This illustration
+and the next are drawn by `docs/generate_visuals.py` with a standalone L1
+scheme on a truncated eigenexpansion, not by the code on this page.
 ```
 
 For a *spatially* fractional operator, use one of the three spatial operators as
@@ -120,7 +122,28 @@ F = (
     + kappa * fd.inner(Lu, v)
     - fd.inner(source, v)
 ) * fd.dx
+stepper = TimeMemoryStepper(
+    F,
+    BirkSong(48),
+    t,
+    dt,
+    u,
+    bcs=bc,
+    solver_parameters={
+        "snes_type": "ksponly",
+        "mat_type": "matfree",
+        "ksp_type": "gmres",
+        "pc_type": "python",
+        "pc_python_type": "firedrake.MassInvPC",
+    },
+)
 ```
+
+The spatial operators supply their action matrix-free, so a residual that
+contains one needs `mat_type="matfree"` and a preconditioner that does not
+assemble the Jacobian. Firedrake's default assembled Jacobian probes the
+operator once per degree of freedom and the default preconditioner then
+fails. See {doc}`examples/solvers-and-mpi`.
 
 ```{figure} _static/visuals/quickstart-y-domain-spectral-diffusion.png
 :alt: Four snapshots of a time and space fractional diffusion equation on a Y-shaped domain
@@ -131,9 +154,9 @@ Laplacian with $s=0.4$. Both the time and space operators are nonlocal.
 ```
 
 `SpectralFractionalLaplacian`, `RieszFractionalLaplacian`, and
-`PeriodicFractionalLaplacian` implement three distinct realizations. The model
-determines which one applies:
-{ref}`which one you want <spectral-vs-riesz>`.
+`PeriodicFractionalLaplacian` are three different operators, not three
+approximations of one. The model decides which applies; see
+{ref}`spectral-vs-riesz`.
 
 ## Controlling numerical error
 
@@ -178,10 +201,9 @@ calculation uses 256 modes and $\Delta t=0.001$. Refining both independent
 controls reduces the error over the full interval.
 ```
 
-The refinement costs more work. On our test MacBook Pro with an Apple M3 Pro,
-the original 100-step loop took about 0.05 seconds. The refined 1,000-step loop
-took about 1.10 seconds. These are medians of seven warm runs. This is
-the usual trade-off between accuracy and computational cost.
+On our test MacBook Pro with an Apple M3 Pro, the original 100-step loop took
+about 0.05 seconds and the refined 1,000-step loop about 1.10 seconds, both
+medians of seven warm runs.
 
 ## Common setup problems
 

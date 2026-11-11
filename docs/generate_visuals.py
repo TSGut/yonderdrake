@@ -1,4 +1,14 @@
-"""Generate the conceptual diagrams embedded in the documentation."""
+"""Generate the conceptual diagrams embedded in the documentation.
+
+Run ``make visuals`` or ``python docs/generate_visuals.py [--only FIGURE]``
+from the repository root; ``--list`` names the figures. Output goes to
+``docs/source/_static/visuals`` and is checked in, so the documentation build
+never runs this script. Most figures need only matplotlib and scipy. The
+quickstart Y-domain panels need the ``gmsh`` executable and are drawn with a
+standalone L1 scheme on a truncated eigenexpansion rather than with
+yonderdrake, and the quickstart relaxation panel needs Firedrake with
+yonderdrake installed. Figures whose tools are missing are skipped.
+"""
 
 from __future__ import annotations
 
@@ -1142,14 +1152,57 @@ def quickstart_relaxation() -> None:
     _finish(fig, "quickstart-relaxation-refinement.png", dpi=180)
 
 
-def main() -> None:
-    """Generate all documentation diagrams."""
-    sensor_array_layouts()
-    memory_formulations()
-    spatial_realizations()
-    derivative_initial_trace()
-    quickstart_spatial_diffusion()
-    quickstart_relaxation()
+def _has_firedrake() -> bool:
+    try:
+        import firedrake  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+# Each figure names what it needs beyond matplotlib and scipy so that one
+# missing tool skips that figure instead of aborting the rest.
+FIGURES: dict[str, tuple[Callable[[], None], str | None]] = {
+    "sensor-array-layouts": (sensor_array_layouts, None),
+    "memory-formulations": (memory_formulations, None),
+    "spatial-realizations": (spatial_realizations, None),
+    "derivative-initial-trace": (derivative_initial_trace, None),
+    "quickstart-y-domain": (quickstart_spatial_diffusion, "gmsh"),
+    "quickstart-relaxation": (quickstart_relaxation, "firedrake"),
+}
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Generate the documentation diagrams, skipping ones whose tools are missing."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--only",
+        action="append",
+        choices=list(FIGURES),
+        metavar="FIGURE",
+        help="generate only this figure (repeatable); see --list",
+    )
+    parser.add_argument(
+        "--list", action="store_true", help="list figure names and exit"
+    )
+    args = parser.parse_args(argv)
+    if args.list:
+        for name, (_, requirement) in FIGURES.items():
+            print(f"{name}" + (f"  (needs {requirement})" if requirement else ""))
+        return
+    available = {
+        "gmsh": shutil.which("gmsh") is not None,
+        "firedrake": _has_firedrake(),
+    }
+    for name in args.only or list(FIGURES):
+        generate, requirement = FIGURES[name]
+        if requirement is not None and not available[requirement]:
+            print(f"skipping {name}: {requirement} is not available")
+            continue
+        generate()
+        print(f"generated {name}")
 
 
 if __name__ == "__main__":

@@ -35,6 +35,6 @@ python demos/fractional_time/caputo_relaxation.py
 ```
 
 The [caputo_relaxation.py](https://github.com/TSGut/yonderdrake/blob/main/demos/fractional_time/caputo_relaxation.py)
-command finishes with a value near `u(1.00) = 0.415` and should report zero solver
+command finishes with a value near `u(1.00) = 0.414` and should report zero solver
 failures. If Python cannot import Firedrake or Yonderdrake, check that
 installation and execution use the same activated environment.

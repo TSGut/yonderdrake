@@ -1,4 +1,4 @@
-"""Turn benchmark CSV files into publication-quality scaling plots."""
+"""Turn benchmark CSV files into scaling plots."""
 
 from __future__ import annotations
 
@@ -442,23 +442,23 @@ def main() -> None:
     args = parser.parse_args()
     if args.dpi < 72:
         parser.error("dpi must be at least 72")
-    for csv_path in (args.time, args.spatial):
+    # Either benchmark can be run on its own, so plot whichever CSVs exist.
+    plotters = (
+        (args.time, plot_time_fractional),
+        (args.spatial, plot_spatial_operators),
+    )
+    available = [(path, plot) for path, plot in plotters if path.is_file()]
+    if not available:
+        parser.error(
+            "no benchmark CSV found: "
+            + ", ".join(str(path) for path, _ in plotters)
+        )
+    for csv_path, _ in plotters:
         if not csv_path.is_file():
-            parser.error(f"benchmark CSV does not exist: {csv_path}")
-    generated = [
-        *plot_time_fractional(
-            args.time,
-            output_directory=args.output_dir,
-            dpi=args.dpi,
-        ),
-        *plot_spatial_operators(
-            args.spatial,
-            output_directory=args.output_dir,
-            dpi=args.dpi,
-        ),
-    ]
-    for path in generated:
-        print(f"wrote {path}")
+            print(f"skipping missing {csv_path}")
+    for csv_path, plot in available:
+        for path in plot(csv_path, output_directory=args.output_dir, dpi=args.dpi):
+            print(f"wrote {path}")
 
 
 if __name__ == "__main__":

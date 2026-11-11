@@ -1,4 +1,4 @@
-"""Measure spatial numerical-control error against fixed references."""
+"""Measure the spectral sinc-truncation error against the analytic power."""
 
 from __future__ import annotations
 
@@ -17,13 +17,7 @@ os.environ.setdefault(
     str(Path(tempfile.gettempdir()) / "yonderdrake-matplotlib"),
 )
 
-from yonderdrake.riesz.dense import DenseRieszBackend, RieszMeshData
-from yonderdrake.riesz.outer_quadrature import triangle_quadrature
 from yonderdrake.spectral.sinc import positive_power_sinc
-
-
-def _integers(value: str) -> list[int]:
-    return [int(item) for item in value.split(",") if item.strip()]
 
 
 def _floats(value: str) -> list[float]:
@@ -71,52 +65,6 @@ def _spectral_rows(targets: list[float], order: float) -> list[dict[str, object]
     return rows
 
 
-def _unit_square_mesh() -> RieszMeshData:
-    coordinates = np.asarray(
-        [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
-        dtype=np.float64,
-    )
-    cells = np.asarray([(0, 1, 3), (1, 2, 3)], dtype=np.int64)
-    return RieszMeshData.build(coordinates, cells)
-
-
-def _riesz_rows(
-    degrees: list[int],
-    reference_degree: int,
-    order: float,
-) -> list[dict[str, object]]:
-    mesh = _unit_square_mesh()
-    reference = DenseRieszBackend(
-        mesh,
-        order,
-        triangle_quadrature(reference_degree),
-    ).assemble()
-    reference_norm = np.linalg.norm(reference)
-    return [
-        {
-            "operator": "riesz",
-            "control": "target_quadrature_degree",
-            "control_value": degree,
-            "relative_error": float(
-                np.linalg.norm(
-                    DenseRieszBackend(
-                        mesh,
-                        order,
-                        triangle_quadrature(degree),
-                    ).assemble()
-                    - reference
-                )
-                / reference_norm
-            ),
-            "reference": "over-resolved dense Galerkin action",
-            "reference_control": reference_degree,
-            "order": order,
-            "nodes": "",
-        }
-        for degree in degrees
-    ]
-
-
 def _write_csv(path: Path, rows: list[dict[str, object]]) -> None:
     metadata = {
         "python": platform.python_version(),
@@ -137,38 +85,18 @@ def _plot(path: Path, rows: list[dict[str, object]], dpi: int) -> None:
     matplotlib.use("Agg")
     from matplotlib import pyplot as plt
 
-    figure, axes = plt.subplots(1, 2, figsize=(11.5, 4.4))
-    specifications = (
-        (
-            axes[0],
-            "spectral",
-            "Sinc representation",
-            "Truncation target",
-            True,
-        ),
-        (
-            axes[1],
-            "riesz",
-            "Riesz target quadrature",
-            "Quadrature degree",
-            False,
-        ),
+    figure, axis = plt.subplots(figsize=(6.0, 4.4))
+    axis.loglog(
+        [float(row["control_value"]) for row in rows],
+        [float(row["relative_error"]) for row in rows],
+        marker="o",
+        linewidth=2.0,
     )
-    for axis, operator, title, xlabel, invert in specifications:
-        selected = [row for row in rows if row["operator"] == operator]
-        axis.loglog(
-            [float(row["control_value"]) for row in selected],
-            [float(row["relative_error"]) for row in selected],
-            marker="o",
-            linewidth=2.0,
-        )
-        axis.set_title(title)
-        axis.set_xlabel(xlabel)
-        axis.set_ylabel("Relative error")
-        axis.grid(alpha=0.3)
-        if invert:
-            axis.invert_xaxis()
-    figure.suptitle("Spatial numerical-control accuracy", fontweight="bold")
+    axis.set_title("Spectral sinc representation")
+    axis.set_xlabel("Truncation target")
+    axis.set_ylabel("Relative error")
+    axis.grid(alpha=0.3)
+    axis.invert_xaxis()
     figure.tight_layout()
     path.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(path, dpi=dpi, bbox_inches="tight")
@@ -181,8 +109,6 @@ def main() -> None:
         "--sinc-targets",
         default="1e-2,5e-3,2e-3,1e-3,5e-4,2e-4,1e-4",
     )
-    parser.add_argument("--target-quadrature-degrees", default="2,4,6,8,10,12")
-    parser.add_argument("--reference-target-quadrature-degree", type=int, default=18)
     parser.add_argument("--order", type=float, default=0.58)
     parser.add_argument(
         "--output",
@@ -205,30 +131,16 @@ def main() -> None:
     if not args.no_plots and find_spec("matplotlib") is None:
         parser.error("plot output requires `python -m pip install -e '.[visual]'`")
     targets = _floats(args.sinc_targets)
-    degrees = _integers(args.target_quadrature_degrees)
     if args.smoke:
         targets = [1.0e-2]
-        degrees = [2]
-        args.reference_target_quadrature_degree = 4
     if not targets or min(targets) <= 0.0:
         parser.error("sinc targets must be positive")
-    if not degrees or min(degrees) < 1:
-        parser.error("quadrature degrees must be positive")
-    if args.reference_target_quadrature_degree <= max(degrees):
-        parser.error("reference quadrature degree must exceed measured degrees")
     if not 0.0 < args.order < 1.0:
         parser.error("order must lie in (0, 1)")
     if args.plot_dpi < 72:
         parser.error("plot-dpi must be at least 72")
 
-    rows = [
-        *_spectral_rows(targets, args.order),
-        *_riesz_rows(
-            degrees,
-            args.reference_target_quadrature_degree,
-            args.order,
-        ),
-    ]
+    rows = _spectral_rows(targets, args.order)
     _write_csv(args.output, rows)
     print(args.output)
     if not args.no_plots:

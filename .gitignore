@@ -32,6 +32,7 @@ demos/**/phantom_1.0mm_normal_crisp*
 
 # Local scratch work
 experiments/
+/agents/
 
 # Editor and operating-system files
 .DS_Store

@@ -19,6 +19,11 @@ from typing import Any
 import numpy as np
 from mpi4py import MPI
 
+try:
+    from benchmarks._provenance import installed_version
+except ModuleNotFoundError:  # run as python benchmarks/<script>.py
+    from _provenance import installed_version
+
 
 @dataclass
 class Problem:
@@ -48,7 +53,7 @@ def _runtime_metadata(fd: Any) -> dict[str, str]:
 
     return {
         "python": platform.python_version(),
-        "firedrake": getattr(fd, "__version__", "unknown"),
+        "firedrake": installed_version("firedrake"),
         "petsc": ".".join(str(item) for item in PETSc.Sys.getVersion()),
         "platform": platform.platform(),
     }
@@ -535,7 +540,10 @@ def main() -> None:
             writer.writerows(rows)
         print(f"wrote {args.output}")
         if not args.no_plots:
-            from benchmarks.plot_results import plot_time_fractional
+            try:
+                from benchmarks.plot_results import plot_time_fractional
+            except ModuleNotFoundError:  # run as python benchmarks/<script>.py
+                from plot_results import plot_time_fractional
 
             for path in plot_time_fractional(
                 args.output,

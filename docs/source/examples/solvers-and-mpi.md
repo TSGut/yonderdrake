@@ -1,7 +1,8 @@
 # Solvers, field splits, and MPI
 
 All solver dictionaries pass straight through to Firedrake. The external
-spatial operators supply matrix-free Jacobian actions:
+spatial operators supply matrix-free Jacobian actions, and an assembled
+`aij` Jacobian would instead probe an operator once per degree of freedom:
 
 ```python
 solver_parameters = {
@@ -45,8 +46,11 @@ gallery demos and their data are covered in {doc}`../gallery/data-and-mpi`.
 Both `matfree` and `hmatrix` support MPI. The dense reference backend is
 serial. The mass solve is configurable and defaults to CG/Jacobi.
 
-## Periodic Fourier under MPI
-
-The periodic Fourier operator supports MPI in 1D, 2D, and 3D.
+`matfree` replicates every rank's source geometry on every rank. `hmatrix`
+owns rows by PETSc ownership and, during the build, broadcasts only the
+column view of each rank's degrees of freedom (coordinate, support cells and
+bounding box, about 1 kB per degree of freedom); the row-side target
+quadrature stays on its owner. Applies then exchange one compressed
+request/response per rank pair.
 
 Storage for each method and operator is tabulated in {ref}`memory-storage`.

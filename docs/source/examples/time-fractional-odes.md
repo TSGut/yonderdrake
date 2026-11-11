@@ -33,7 +33,8 @@ against the same analytic or high-accuracy reference.
 See {ref}`time-derivative-representation-benchmarks` for comparisons across
 every available spectrum.
 
-Use direct history instead, with no quadrature spectrum to tune:
+`FullHistory` stores the solution history directly and has no quadrature
+spectrum to tune:
 
 ```python
 stepper = TimeMemoryStepper(F, FullHistory(), t, dt, u)
@@ -129,9 +130,9 @@ D_{RL}^{\alpha}u(t)
 $$
 
 where $t_0$ is the value of `t` at construction and the trace term is exact.
-`stepper.reset(u0, t0=new_time)` establishes a new lower limit and trace.
-Both formulations and all representations support it, and `FullHistory()`
-uses the default eliminated formulation.
+`stepper.reset(u0, t0=new_time)` sets a new lower limit and trace. Every
+formulation and representation accepts the Riemann-Liouville marker;
+`FullHistory()` uses the default eliminated formulation.
 
 The Riemann-Liouville derivative of a nonzero constant includes its initial
 trace term. The interface assumes a classical trace $u(t_0)$. Arbitrary prehistory

@@ -17,8 +17,8 @@ system.
 ## Eliminated recurrence (default)
 
 `Recurrence()` advances each mode outside the Firedrake solve. Its default
-quadratic interpolant uses a quadratic through the current step and the
-preceding accepted value. For equal steps, the exact variation-of-constants
+interpolant is the quadratic through the current step and the preceding
+accepted value. For equal steps, the exact variation-of-constants
 update is
 
 $$
@@ -52,11 +52,13 @@ $$
 On smooth solutions the observed orders through the stepper are $2-\alpha$ for
 linear and $3-\alpha$ for quadratic. On the singular solutions time-fractional
 problems usually produce, both are approximately first order and the error is
-dominated by the first step. Grading the time levels typically helps a singular solution far more than the interpolant
-does.
+dominated by the first step. Grading the time levels helps a singular solution
+far more than the interpolant does; {doc}`../examples/refining` gives the
+sequence.
 
-
-The Caputo-Wismer application keeps a dedicated linear modal update.
+The Caputo-Wismer application keeps its own linear modal update and
+centres the resulting attenuation term on its Newmark or trapezoidal wave
+update.
 
 ## Auxiliary ODE
 
@@ -70,19 +72,17 @@ $$
 discretized with backward Euler or trapezoidal stepping. This makes the memory
 variables visible to PETSc. Field-split metadata is exposed through
 `stepper.appctx["yonderdrake"]`. See {doc}`../examples/solvers-and-mpi`. This
-formulation enlarges every solve. The eliminated recurrence is usually cheaper.
-Both use $O(m)$ storage.
+formulation enlarges every solve. Both use $O(m)$ storage.
 
 Backward Euler is first order and trapezoidal approximately second order on
 smooth solutions. Both fall to first order on a $t^\alpha$ initial singularity,
-where trapezoidal offers no general advantage. Every choice here is
-substantially more expensive per step than the eliminated recurrence, so reach
-for `AuxiliaryODE` when PETSc needs access to the memory fields rather than for
-accuracy.
+where trapezoidal offers no general advantage. Both cost substantially more
+per step than the eliminated recurrence. Use `AuxiliaryODE` when PETSc needs
+access to the memory fields, not for accuracy.
 
 ## Sine diffusive oscillator
 
-`Oscillator()` is the dedicated formulation for `SineDiffusive`. Every mode
+`Oscillator()` is the formulation for `SineDiffusive`. Every mode
 has a position and velocity. Under the same piecewise-linear solution
 assumption, Yonderdrake applies the exact rotation
 
@@ -117,8 +117,8 @@ D_C^\alpha u(t_n)\approx
 \right].
 $$
 
-There is no quadrature spectrum to tune, which makes it the natural reference
-when you want a single error source. The cost is that work and storage grow
+It has no quadrature spectrum to tune, so it is the reference method when a
+single error source is wanted. The cost is that work and storage grow
 with the number of accepted steps: one stored increment per step. See
 [Lin and Xu (2007)](https://doi.org/10.1016/j.jcp.2007.02.001) for the
 classical L1 construction. Yonderdrake evaluates the same history integral on

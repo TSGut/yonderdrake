@@ -1,4 +1,4 @@
-"""Benchmark the habitat demo's spectral and Riesz operators over h and quadrature."""
+"""Benchmark the spectral and Riesz operators over h and quadrature on an island."""
 
 from __future__ import annotations
 
@@ -15,6 +15,11 @@ from typing import Any
 
 import numpy as np
 from mpi4py import MPI
+
+try:
+    from benchmarks._provenance import installed_version
+except ModuleNotFoundError:  # run as python benchmarks/<script>.py
+    from _provenance import installed_version
 
 
 def _integers(value: str) -> list[int]:
@@ -34,7 +39,7 @@ def _runtime_metadata(fd: Any) -> dict[str, str]:
 
     return {
         "python": platform.python_version(),
-        "firedrake": getattr(fd, "__version__", "unknown"),
+        "firedrake": installed_version("firedrake"),
         "petsc": ".".join(str(item) for item in PETSc.Sys.getVersion()),
         "platform": platform.platform(),
     }
@@ -45,7 +50,7 @@ def _mesh_and_population(
     mesh_resolution: int,
     field_degree: int,
 ) -> tuple[Any, Any, Any]:
-    """Build the irregular-island geometry and field from the habitat demo."""
+    """Build an irregular-island geometry with a smooth population-like field."""
     mesh = fd.UnitSquareMesh(mesh_resolution, mesh_resolution)
     coordinates = mesh.coordinates.dat.data
     square = 2.0 * coordinates - 1.0
@@ -382,7 +387,10 @@ def main() -> None:
             writer.writerows(rows)
         print(f"wrote {args.output}")
         if not args.no_plots:
-            from benchmarks.plot_results import plot_spatial_operators
+            try:
+                from benchmarks.plot_results import plot_spatial_operators
+            except ModuleNotFoundError:  # run as python benchmarks/<script>.py
+                from plot_results import plot_spatial_operators
 
             for path in plot_spatial_operators(
                 args.output,

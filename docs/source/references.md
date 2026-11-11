@@ -183,6 +183,15 @@ Firedrake's external-operator interface.
   **658**, American Mathematical Society (2016), 81-90,
   [doi:10.1090/conm/658/13121](https://doi.org/10.1090/conm/658/13121),
   [arXiv:1709.06198](https://arxiv.org/abs/1709.06198).
+- D. L. Collins, A. P. Zijdenbos, V. Kollokian, J. G. Sled, N. J. Kabani,
+  C. J. Holmes, and A. C. Evans, *Design and construction of a realistic
+  digital brain phantom*, IEEE Transactions on Medical Imaging **17**(3)
+  (1998), 463-468,
+  [doi:10.1109/42.712135](https://doi.org/10.1109/42.712135).
+- C. I. Connolly, J. B. Burns, and R. Weiss, *Path planning using Laplace's
+  equation*, Proceedings of the IEEE International Conference on Robotics and
+  Automation (1990), 2102-2106,
+  [doi:10.1109/ROBOT.1990.126315](https://doi.org/10.1109/ROBOT.1990.126315).
 - D. Smith, J. S. Myers, C. S. Kaplan, and C. Goodman-Strauss,
   [*An aperiodic monotile*](https://cs.uwaterloo.ca/~csk/hat/),
   Combinatorial Theory **4**(1) (2024),
