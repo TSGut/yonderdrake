@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
+from firedrake import Cofunction, assemble_method
 from petsc4py import PETSc
 
 from yonderdrake._external import LinearExternalOperator
@@ -22,6 +23,8 @@ from yonderdrake.riesz.geometry import TetrahedronGeometry, TriangleGeometry
 from yonderdrake.riesz.hmatrix import HierarchicalRieszBackend
 from yonderdrake.riesz.matfree import MatrixFreeRieszBackend
 from yonderdrake.riesz.outer_quadrature import (
+    FacetFittedQuadrature,
+    SimplexQuadrature,
     edge_triangle_quadrature,
     face_tetrahedron_quadrature,
     tetrahedron_quadrature,
@@ -83,33 +86,52 @@ class RieszApplyManager:
         vertex_global_cells = vertex_global_cells[:owned_cells]
         field_local_cells = field_local_cells[:owned_cells]
         field_global_cells = field_global_cells[:owned_cells]
+        # Firedrake numbers simplex facets by the vertex they omit, which is
+        # the sector convention of the target rules. Exterior facets come
+        # from the mesh so partition boundaries are not mistaken for them.
+        exterior_facets: list[list[int]] = [[] for _ in range(owned_cells)]
+        exterior = mesh.exterior_facets
+        # Both arrays include halo facets; only facets of owned cells count.
+        for cell, local_facet in zip(
+            np.asarray(exterior.facet_cell).ravel(),
+            np.asarray(exterior.local_facet_dat.data_ro_with_halos).ravel(),
+            strict=True,
+        ):
+            if int(cell) < owned_cells:
+                exterior_facets[int(cell)].append(int(local_facet))
         local_records = [
             (
                 tuple(int(index) for index in vertex_global_cell),
                 np.asarray(vertex_values[vertex_local_cell]).copy(),
                 tuple(int(index) for index in field_global_cell),
                 np.asarray(dof_coordinate_values[field_local_cell]).copy(),
+                tuple(sorted(cell_exterior_facets)),
             )
             for (
                 vertex_local_cell,
                 vertex_global_cell,
                 field_local_cell,
                 field_global_cell,
+                cell_exterior_facets,
             ) in zip(
                 vertex_local_cells,
                 vertex_global_cells,
                 field_local_cells,
                 field_global_cells,
+                exterior_facets,
                 strict=True,
             )
         ]
+        quadrature: SimplexQuadrature
         if dimension == 2:
             quadrature = (
-                edge_triangle_quadrature(
-                    target_quadrature_degree,
-                    order,
-                    zero_trace=bool(bcs),
-                    field_degree=degree,
+                FacetFittedQuadrature.build(
+                    lambda facets: edge_triangle_quadrature(
+                        target_quadrature_degree,
+                        order,
+                        zero_trace=bool(bcs),
+                        exterior_facets=facets,
+                    )
                 )
                 if target_quadrature_rule == "boundary"
                 else triangle_quadrature(target_quadrature_degree)
@@ -117,11 +139,13 @@ class RieszApplyManager:
             geometry_type = TriangleGeometry
         else:
             quadrature = (
-                face_tetrahedron_quadrature(
-                    target_quadrature_degree,
-                    order,
-                    zero_trace=bool(bcs),
-                    field_degree=degree,
+                FacetFittedQuadrature.build(
+                    lambda facets: face_tetrahedron_quadrature(
+                        target_quadrature_degree,
+                        order,
+                        zero_trace=bool(bcs),
+                        exterior_facets=facets,
+                    )
                 )
                 if target_quadrature_rule == "boundary"
                 else tetrahedron_quadrature(target_quadrature_degree)
@@ -142,6 +166,7 @@ class RieszApplyManager:
                 cell_vertices,
                 field_cell,
                 cell_dof_coordinates,
+                cell_exterior_facets,
             ) in local_records:
                 geometry = geometry_type.from_vertices(cell_vertices)
                 basis = local_polynomial_basis(
@@ -159,6 +184,7 @@ class RieszApplyManager:
                             int(index),
                             np.asarray(coordinate).copy(),
                             SimplexPiece(geometry, polynomial),
+                            cell_exterior_facets,
                         )
                     )
             local_dofs = distribute_dofs(
@@ -193,14 +219,17 @@ class RieszApplyManager:
             )
             geometry_cells = []
             field_cells = []
+            cell_exterior_facets = []
             for (
                 geometry_cell,
                 cell_vertices,
                 field_cell,
                 cell_dof_coordinates,
+                record_exterior_facets,
             ) in records:
                 geometry_cells.append(geometry_cell)
                 field_cells.append(field_cell)
+                cell_exterior_facets.append(record_exterior_facets)
                 global_vertices[np.asarray(geometry_cell, dtype=np.int64)] = (
                     cell_vertices
                 )
@@ -213,6 +242,7 @@ class RieszApplyManager:
                 dof_coordinates=global_dof_coordinates,
                 cell_dofs=field_cells,
                 degree=degree,
+                exterior_facets=cell_exterior_facets,
             )
             target_start = sum(
                 len(records_by_rank[rank]) for rank in range(mesh.comm.rank)
@@ -264,41 +294,20 @@ class RieszApplyManager:
         for bc in self.bcs:
             bc.zero(field)
 
-    def weak_apply(self, operand: Any) -> Any:
-        fd = self._fd
-        try:
-            self._source.assign(operand)
-        except NotImplementedError:
-            self._source.interpolate(operand)
-        self._zero_boundary(self._source)
-        with self._source.dat.vec_ro as vector:
+    def _gather_coefficients(self, field: Any) -> np.ndarray:
+        """Replicate a distributed field's coefficients on every rank."""
+        with field.dat.vec_ro as vector:
             start, end = vector.getOwnershipRange()
             local_values = np.asarray(vector.array_r).copy()
-        if self._distributed_hmatrix:
-            values = self.backend.apply_local(local_values)
-            result = fd.Cofunction(self.space.dual())
-            with result.dat.vec as vector:
-                vector.array[:] = values
-                vector.assemble()
-            self._zero_boundary(result)
-            return result
         coefficient_parts = self._comm.allgather((start, end, local_values))
         coefficients = np.empty(self.space.dim(), dtype=np.float64)
         for part_start, part_end, part_values in coefficient_parts:
             coefficients[part_start:part_end] = part_values
-        if self._comm.size == 1 or isinstance(
-            self.backend,
-            DenseRieszBackend,
-        ):
-            values = self.backend.apply(coefficients)
-        else:
-            local_values = self.backend.apply_owned(
-                coefficients,
-                self._target_cells,
-            )
-            values = np.empty_like(local_values)
-            self._comm.Allreduce(local_values, values)
-        result = fd.Cofunction(self.space.dual())
+        return coefficients
+
+    def _owned_cofunction(self, values: np.ndarray) -> Any:
+        """Store the owned slice of replicated values as a zeroed covector."""
+        result = self._fd.Cofunction(self.space.dual())
         with result.dat.vec as vector:
             start, end = vector.getOwnershipRange()
             indices = np.arange(start, end, dtype=PETSc.IntType)
@@ -311,6 +320,38 @@ class RieszApplyManager:
         self._zero_boundary(result)
         return result
 
+    def weak_apply(self, operand: Any) -> Any:
+        fd = self._fd
+        try:
+            self._source.assign(operand)
+        except NotImplementedError:
+            self._source.interpolate(operand)
+        self._zero_boundary(self._source)
+        if self._distributed_hmatrix:
+            with self._source.dat.vec_ro as vector:
+                local_values = np.asarray(vector.array_r).copy()
+            values = self.backend.apply_local(local_values)
+            result = fd.Cofunction(self.space.dual())
+            with result.dat.vec as vector:
+                vector.array[:] = values
+                vector.assemble()
+            self._zero_boundary(result)
+            return result
+        coefficients = self._gather_coefficients(self._source)
+        if self._comm.size == 1 or isinstance(
+            self.backend,
+            DenseRieszBackend,
+        ):
+            values = self.backend.apply(coefficients)
+        else:
+            local_values = self.backend.apply_owned(
+                coefficients,
+                self._target_cells,
+            )
+            values = np.empty_like(local_values)
+            self._comm.Allreduce(local_values, values)
+        return self._owned_cofunction(values)
+
     def apply(self, operand: Any) -> Any:
         weak = self.weak_apply(operand)
         result = self._fd.Function(self.space, name="riesz_fractional_action")
@@ -318,6 +359,45 @@ class RieszApplyManager:
         self._zero_boundary(result)
         self.riesz_solve_count += 1
         return result
+
+    def apply_adjoint(self, covector: Any) -> Any:
+        """Apply the transpose of ``apply``.
+
+        ``apply`` is ``P M^-1 P R P`` with ``P`` the boundary projector, so
+        the transpose is the same mass solve followed by ``R^T``.
+        """
+        fd = self._fd
+        rhs = fd.Cofunction(self.space.dual())
+        rhs.assign(covector)
+        self._zero_boundary(rhs)
+        primal = fd.Function(self.space, name="riesz_adjoint_source")
+        self._mass_solver.solve(primal, rhs)
+        self._zero_boundary(primal)
+        self.riesz_solve_count += 1
+        if self._distributed_hmatrix:
+            with primal.dat.vec_ro as vector:
+                local_values = np.asarray(vector.array_r).copy()
+            values = self.backend.apply_transpose_local(local_values)
+            result = fd.Cofunction(self.space.dual())
+            with result.dat.vec as vector:
+                vector.array[:] = values
+                vector.assemble()
+            self._zero_boundary(result)
+            return result
+        coefficients = self._gather_coefficients(primal)
+        if self._comm.size == 1 or isinstance(
+            self.backend,
+            DenseRieszBackend,
+        ):
+            values = self.backend.apply_transpose(coefficients)
+        else:
+            local_values = self.backend.apply_transpose_owned(
+                coefficients,
+                self._target_cells,
+            )
+            values = np.empty_like(local_values)
+            self._comm.Allreduce(local_values, values)
+        return self._owned_cofunction(values)
 
     def diagnostics(self) -> dict[str, Any]:
         result = dict(self.backend.diagnostics())
@@ -330,6 +410,14 @@ class RieszExternalOperator(LinearExternalOperator):
     """Primal L2 representation of a selected weak Riesz backend."""
 
     basis_name = "riesz"
+
+    @assemble_method(1, (None, 0))
+    def assemble_jacobian_adjoint_action(
+        self,
+        *,
+        assembly_opts: Any = None,
+    ) -> Cofunction:
+        return self._manager().apply_adjoint(self.argument_slots()[0])
 
     def _build_manager(self) -> RieszApplyManager:
         return RieszApplyManager(

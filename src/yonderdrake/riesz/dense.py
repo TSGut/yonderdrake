@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from time import perf_counter
 
@@ -98,6 +99,9 @@ class RieszMeshData:
     local_basis: tuple[tuple[SimplexPolynomial, ...], ...]
     supports: tuple[tuple[SimplexPiece, ...], ...]
     support_cells: tuple[tuple[int, ...], ...]
+    # Per cell, the local indices (opposite vertex) of its facets on the
+    # domain boundary; the target rule is refitted on those sectors.
+    exterior_facets: tuple[tuple[int, ...], ...]
 
     @property
     def coordinates(self) -> np.ndarray:
@@ -122,7 +126,14 @@ class RieszMeshData:
         dof_coordinates: object | None = None,
         cell_dofs: object | None = None,
         degree: int = 1,
+        exterior_facets: Sequence[Sequence[int]] | None = None,
     ) -> RieszMeshData:
+        """Build the serial mesh record.
+
+        ``exterior_facets`` lists, per cell, the local facets on the domain
+        boundary. When omitted they are the facets shared by no other cell of
+        this (complete) mesh.
+        """
         vertex_array = np.asarray(coordinates, dtype=np.float64)
         geometry_cell_array = np.asarray(cells, dtype=np.int64)
         if (
@@ -193,6 +204,19 @@ class RieszMeshData:
                     SimplexPiece(geometry, polynomial)
                 )
                 mutable_support_cells[int(global_index)].append(cell_index)
+        if exterior_facets is None:
+            facet_list = unshared_facets(geometry_cell_array)
+        else:
+            facet_list = tuple(
+                tuple(sorted({int(facet) for facet in facets}))
+                for facets in exterior_facets
+            )
+            if len(facet_list) != geometry_cell_array.shape[0] or any(
+                facet not in range(dimension + 1)
+                for facets in facet_list
+                for facet in facets
+            ):
+                raise ValueError("exterior_facets must list local facets per cell")
         return cls(
             vertex_coordinates=vertex_array.copy(),
             geometry_cells=geometry_cell_array.copy(),
@@ -203,11 +227,39 @@ class RieszMeshData:
             local_basis=local_basis,
             supports=tuple(tuple(support) for support in mutable_supports),
             support_cells=tuple(tuple(cells) for cells in mutable_support_cells),
+            exterior_facets=facet_list,
         )
 
 
+def unshared_facets(cells: np.ndarray) -> tuple[tuple[int, ...], ...]:
+    """Per cell, the local facets (opposite vertex) no other cell shares."""
+    cell_array = np.asarray(cells, dtype=np.int64)
+    vertex_count = cell_array.shape[1]
+    counts: dict[frozenset[int], int] = {}
+    keys = []
+    for cell in cell_array:
+        cell_keys = []
+        for opposite in range(vertex_count):
+            key = frozenset(
+                int(vertex) for local, vertex in enumerate(cell) if local != opposite
+            )
+            counts[key] = counts.get(key, 0) + 1
+            cell_keys.append(key)
+        keys.append(cell_keys)
+    return tuple(
+        tuple(opposite for opposite, key in enumerate(cell_keys) if counts[key] == 1)
+        for cell_keys in keys
+    )
+
+
 class GalerkinEntryEvaluator:
-    """Sample target-quadrature Galerkin rows and columns."""
+    """Sample target-quadrature Galerkin rows and columns.
+
+    Adaptive cross approximation asks for whole rows and columns, which are
+    evaluated through the cell-pair assembler: one visit per target cell of
+    the row's support, batched over the source cells of every requested
+    column. Entries requested one at a time cost a full cell-pair visit each.
+    """
 
     def __init__(
         self,
@@ -221,7 +273,6 @@ class GalerkinEntryEvaluator:
         admissibility: float = 1.0,
         pair_admissible: bool | None = None,
         source_action: SourceActionEvaluator | None = None,
-        prepared_supports: tuple[tuple[PreparedSourcePiece, ...], ...] | None = None,
     ) -> None:
         self.mesh_data = mesh_data
         self.order = order
@@ -231,6 +282,156 @@ class GalerkinEntryEvaluator:
         self.pair_admissible = pair_admissible
         self.evaluation_count = 0
         self._entries: dict[tuple[int, int], float] = {}
+        self._assembler = CellPairAssembler(
+            mesh_data,
+            order,
+            quadrature,
+            source_evaluation=source_evaluation,
+            source_quadrature_degree=source_quadrature_degree,
+            admissibility=admissibility,
+            pair_admissible=pair_admissible,
+            source_action=source_action,
+        )
+        self.source_action = self._assembler.source_action
+
+    def _accumulate(
+        self,
+        rows: np.ndarray,
+        columns: np.ndarray,
+    ) -> np.ndarray:
+        """Evaluate the ``rows x columns`` entries that are not cached.
+
+        Repeated indices are evaluated once and expanded on return.
+        """
+        unique_rows, row_inverse = np.unique(rows, return_inverse=True)
+        unique_columns, column_inverse = np.unique(columns, return_inverse=True)
+        if unique_rows.size < rows.size or unique_columns.size < columns.size:
+            unique = self._accumulate(unique_rows, unique_columns)
+            return unique[np.ix_(row_inverse.ravel(), column_inverse.ravel())]
+        values = np.zeros((rows.size, columns.size))
+        row_position = {int(row): index for index, row in enumerate(rows)}
+        column_position = {int(column): index for index, column in enumerate(columns)}
+        support_cells = self.mesh_data.support_cells
+        source_cells = sorted(
+            {cell for column in columns for cell in support_cells[int(column)]}
+        )
+        target_cells = sorted(
+            {cell for row in rows for cell in support_cells[int(row)]}
+        )
+        for cell_rows, cell_columns, cell_values in self._assembler.evaluate(
+            target_cells,
+            source_cells,
+            set(column_position),
+        ):
+            row_indices = [
+                (local, row_position[int(row)])
+                for local, row in enumerate(cell_rows)
+                if int(row) in row_position
+            ]
+            column_indices = [
+                (local, column_position[int(column)])
+                for local, column in enumerate(cell_columns)
+                if int(column) in column_position
+            ]
+            if not row_indices or not column_indices:
+                continue
+            local_rows, global_rows = zip(*row_indices, strict=True)
+            local_columns, global_columns = zip(*column_indices, strict=True)
+            np.add.at(
+                values,
+                (np.asarray(global_rows)[:, None], np.asarray(global_columns)[None, :]),
+                cell_values[np.ix_(local_rows, local_columns)],
+            )
+        self.evaluation_count += values.size
+        return values
+
+    def _lookup(self, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:
+        if not self.cache:
+            return self._accumulate(rows, columns)
+        values = np.full((rows.size, columns.size), np.nan)
+        missing_rows: set[int] = set()
+        missing_columns: set[int] = set()
+        for row_index, row in enumerate(rows):
+            for column_index, column in enumerate(columns):
+                cached = self._entries.get((int(row), int(column)))
+                if cached is None:
+                    missing_rows.add(row_index)
+                    missing_columns.add(column_index)
+                else:
+                    values[row_index, column_index] = cached
+        if missing_rows:
+            row_subset = np.asarray(sorted(missing_rows))
+            column_subset = np.asarray(sorted(missing_columns))
+            fresh = self._accumulate(rows[row_subset], columns[column_subset])
+            for i, row_index in enumerate(row_subset):
+                for j, column_index in enumerate(column_subset):
+                    key = (int(rows[row_index]), int(columns[column_index]))
+                    if key not in self._entries:
+                        self._entries[key] = float(fresh[i, j])
+                    values[row_index, column_index] = self._entries[key]
+        return values
+
+    def entry(self, row: int, column: int) -> float:
+        """Evaluate one target-quadrature matrix entry."""
+        return float(
+            self._lookup(
+                np.asarray([row], dtype=np.int64),
+                np.asarray([column], dtype=np.int64),
+            )[0, 0]
+        )
+
+    def row(self, row: int, columns: np.ndarray) -> np.ndarray:
+        """Evaluate one row on the requested column index set."""
+        return self._lookup(
+            np.asarray([row], dtype=np.int64),
+            np.asarray(columns, dtype=np.int64),
+        )[0]
+
+    def column(self, rows: np.ndarray, column: int) -> np.ndarray:
+        """Evaluate one column on the requested row index set."""
+        return self._lookup(
+            np.asarray(rows, dtype=np.int64),
+            np.asarray([column], dtype=np.int64),
+        )[:, 0]
+
+    def block(self, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:
+        """Materialize one exact sub-block."""
+        return self._lookup(
+            np.asarray(rows, dtype=np.int64),
+            np.asarray(columns, dtype=np.int64),
+        )
+
+    def clear_cache(self) -> None:
+        """Discard temporary ACA samples after compression."""
+        self._entries.clear()
+
+
+class CellPairAssembler:
+    """Evaluate Galerkin contributions one target cell at a time.
+
+    Entry-wise evaluation revisits every cell pair once per pair of basis
+    functions it carries; looping over cell pairs evaluates each source basis
+    function once per target cell instead. The ``values`` returned for a
+    target cell are ``sum_q w_q phi_i(x_q) (-Delta)^s (phi_j 1_S)(x_q)`` for
+    its rows ``i`` and the basis functions ``j`` of the requested source
+    cells, to be accumulated over all target cells sharing a row.
+    """
+
+    def __init__(
+        self,
+        mesh_data: RieszMeshData,
+        order: float,
+        quadrature: SimplexQuadrature,
+        *,
+        source_evaluation: SourceEvaluation = "endpoint",
+        source_quadrature_degree: int = 4,
+        admissibility: float = 1.0,
+        pair_admissible: bool | None = None,
+        source_action: SourceActionEvaluator | None = None,
+    ) -> None:
+        self.mesh_data = mesh_data
+        self.admissibility = admissibility
+        self.pair_admissible = pair_admissible
         dimension = int(mesh_data.dof_coordinates.shape[1])
         if quadrature.dimension != dimension:
             raise ValueError("quadrature dimension must match the Riesz mesh")
@@ -240,137 +441,183 @@ class GalerkinEntryEvaluator:
             source_evaluation,
             source_quadrature_degree,
         )
-        row_parts: list[list[tuple[int, np.ndarray, np.ndarray]]] = [
-            [] for _ in mesh_data.supports
-        ]
-        for cell_index, (cell, geometry, basis) in enumerate(
-            zip(
-                mesh_data.cell_dofs,
+        self._source_pieces = tuple(
+            tuple(SimplexPiece(geometry, polynomial) for polynomial in basis)
+            for geometry, basis in zip(
                 mesh_data.geometries,
                 mesh_data.local_basis,
                 strict=True,
             )
-        ):
-            points = quadrature.barycentric @ geometry.vertices
-            weights = geometry.reference_jacobian * quadrature.weights
-            for global_index, polynomial in zip(cell, basis, strict=True):
-                row_parts[int(global_index)].append(
-                    (
-                        cell_index,
-                        points,
-                        weights
-                        * np.fromiter(
-                            (polynomial(point) for point in points),
-                            dtype=np.float64,
-                            count=points.shape[0],
-                        ),
+        )
+        self._prepared: tuple[tuple[PreparedSourcePiece, ...], ...] = (
+            ()
+            if self.source_action.mode == "endpoint" or pair_admissible is False
+            else tuple(
+                tuple(self.source_action.prepare(piece) for piece in pieces)
+                for pieces in self._source_pieces
+            )
+        )
+        cell_rules = tuple(
+            quadrature.for_cell(facets) for facets in mesh_data.exterior_facets
+        )
+        self._target_points = tuple(
+            rule.barycentric @ geometry.vertices
+            for rule, geometry in zip(cell_rules, mesh_data.geometries, strict=True)
+        )
+        self._weighted_basis = tuple(
+            np.array(
+                [
+                    geometry.reference_jacobian
+                    * rule.weights
+                    * np.fromiter(
+                        (polynomial(point) for point in points),
+                        dtype=np.float64,
+                        count=points.shape[0],
                     )
-                )
-        self._row_parts = tuple(tuple(parts) for parts in row_parts)
-        self._row_points = tuple(
-            np.concatenate([part[1] for part in parts], axis=0)
-            for parts in self._row_parts
-        )
-        self._row_weights = tuple(
-            np.concatenate([part[2] for part in parts]) for parts in self._row_parts
-        )
-        if prepared_supports is not None:
-            self.prepared_supports = prepared_supports
-        elif self.source_action.mode == "endpoint":
-            self.prepared_supports = tuple(() for _ in mesh_data.supports)
-        else:
-            self.prepared_supports = tuple(
-                tuple(self.source_action.prepare(piece) for piece in support)
-                for support in mesh_data.supports
+                    for polynomial in basis
+                ]
             )
-
-    def _evaluate(self, row: int, column: int) -> float:
-        self.evaluation_count += 1
-        if self.source_action.mode == "endpoint" or (
-            self.source_action.mode == "hybrid" and self.pair_admissible is False
-        ):
-            actions = self.source_action.boundary_action_many(
-                self.mesh_data.supports[column],
-                self._row_points[row],
-            )
-            return float(np.dot(self._row_weights[row], actions))
-        total = 0.0
-        for target_cell, points, weights in self._row_parts[row]:
-            actions = np.zeros(points.shape[0], dtype=np.float64)
-            target_geometry = self.mesh_data.geometries[target_cell]
-            endpoint_pieces = []
-            quadrature_sources = []
-            for source_cell, source in zip(
-                self.mesh_data.support_cells[column],
-                self.prepared_supports[column],
+            for rule, geometry, basis, points in zip(
+                cell_rules,
+                mesh_data.geometries,
+                mesh_data.local_basis,
+                self._target_points,
                 strict=True,
-            ):
-                admissible = (
-                    self.pair_admissible
-                    if self.pair_admissible is not None
-                    else _admissible_cells(
-                        target_geometry,
-                        source.piece.geometry,
-                        self.admissibility,
-                    )
-                )
-                coincident = target_cell == source_cell
-                if self.source_action.uses_quadrature(
-                    admissible=admissible,
-                    coincident=coincident,
-                ):
-                    quadrature_sources.append(source)
-                else:
-                    endpoint_pieces.append(source.piece)
-            if endpoint_pieces:
-                actions += self.source_action.boundary_action_many(
-                    tuple(endpoint_pieces),
-                    points,
-                )
-            actions += self.source_action.quadrature_action_many(
-                tuple(quadrature_sources),
-                points,
             )
-            total += float(np.dot(weights, actions))
-        return total
-
-    def entry(self, row: int, column: int) -> float:
-        """Evaluate one target-quadrature matrix entry."""
-        key = (int(row), int(column))
-        if self.cache and key in self._entries:
-            return self._entries[key]
-        value = self._evaluate(*key)
-        if self.cache:
-            self._entries[key] = value
-        return value
-
-    def row(self, row: int, columns: np.ndarray) -> np.ndarray:
-        """Evaluate one row on the requested column index set."""
-        column_indices = np.asarray(columns, dtype=np.int64)
-        return np.fromiter(
-            (self.entry(int(row), int(column)) for column in column_indices),
-            dtype=np.float64,
-            count=column_indices.size,
         )
 
-    def column(self, rows: np.ndarray, column: int) -> np.ndarray:
-        """Evaluate one column on the requested row index set."""
-        row_indices = np.asarray(rows, dtype=np.int64)
-        return np.fromiter(
-            (self.entry(int(row), int(column)) for row in row_indices),
-            dtype=np.float64,
-            count=row_indices.size,
+    def target_cell(
+        self,
+        target_cell: int,
+        source_cells: Iterable[int],
+        columns: set[int] | None = None,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return ``(rows, columns, values)`` for one target cell."""
+        return self.evaluate([target_cell], source_cells, columns)[0]
+
+    def evaluate(
+        self,
+        target_cells: Sequence[int],
+        source_cells: Iterable[int],
+        columns: set[int] | None = None,
+        *,
+        points_per_batch: int = 4096,
+    ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        """Return ``(rows, columns, values)`` for each target cell.
+
+        The target cells are evaluated in batches of at most
+        ``points_per_batch`` quadrature points, with one kernel call per
+        source basis function per batch: the per-piece kernels cost more per
+        call than per point, so batching across target cells is what makes
+        the cell-pair sweep cheap where the rules have few points. ``columns``
+        restricts the source basis functions to those degrees of freedom; by
+        default every basis function of every source cell is evaluated.
+        """
+        mesh_data = self.mesh_data
+        selection = []
+        for source_cell in source_cells:
+            source_cell = int(source_cell)
+            selected = [
+                (int(dof), local)
+                for local, dof in enumerate(mesh_data.cell_dofs[source_cell])
+                if columns is None or int(dof) in columns
+            ]
+            if selected:
+                selection.append((source_cell, selected))
+        column_array = np.asarray(
+            [dof for _, selected in selection for dof, _ in selected],
+            dtype=np.int64,
         )
+        results: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+        batch: list[int] = []
+        batch_points = 0
+        for target_cell in [*target_cells, None]:
+            if target_cell is None or (
+                batch
+                and batch_points + self._target_points[target_cell].shape[0]
+                > points_per_batch
+            ):
+                results.extend(self._evaluate_batch(batch, selection, column_array))
+                batch = []
+                batch_points = 0
+            if target_cell is not None:
+                batch.append(int(target_cell))
+                batch_points += self._target_points[target_cell].shape[0]
+        return results
 
-    def block(self, rows: np.ndarray, columns: np.ndarray) -> np.ndarray:
-        """Materialize one exact sub-block using the shared row primitive."""
-        row_indices = np.asarray(rows, dtype=np.int64)
-        column_indices = np.asarray(columns, dtype=np.int64)
-        return np.vstack([self.row(int(row), column_indices) for row in row_indices])
-
-    def clear_cache(self) -> None:
-        """Discard temporary ACA samples after compression."""
-        self._entries.clear()
+    def _evaluate_batch(
+        self,
+        target_cells: list[int],
+        selection: list[tuple[int, list[tuple[int, int]]]],
+        column_array: np.ndarray,
+    ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        mesh_data = self.mesh_data
+        if not target_cells:
+            return []
+        point_counts = [self._target_points[cell].shape[0] for cell in target_cells]
+        offsets = np.concatenate([[0], np.cumsum(point_counts)])
+        total = int(offsets[-1])
+        rows_list = [
+            np.asarray(mesh_data.cell_dofs[cell], dtype=np.int64)
+            for cell in target_cells
+        ]
+        if not selection:
+            return [
+                (rows, column_array, np.zeros((rows.size, 0))) for rows in rows_list
+            ]
+        points = np.concatenate([self._target_points[cell] for cell in target_cells])
+        actions = np.empty((column_array.size, total), dtype=np.float64)
+        piece_offset = 0
+        for source_cell, selected in selection:
+            count = len(selected)
+            # Each target cell routes this source cell to the boundary
+            # formula or to Gauss quadrature; both routes see every point of
+            # the batch that chose them in one call.
+            quadrature_mask = np.zeros(total, dtype=bool)
+            if (
+                self.source_action.mode == "hybrid"
+                and self.pair_admissible is not False
+            ):
+                for index, target_cell in enumerate(target_cells):
+                    admissible = (
+                        self.pair_admissible
+                        if self.pair_admissible is not None
+                        else _admissible_cells(
+                            mesh_data.geometries[target_cell],
+                            mesh_data.geometries[source_cell],
+                            self.admissibility,
+                        )
+                    )
+                    if self.source_action.uses_quadrature(
+                        admissible=admissible,
+                        coincident=target_cell == source_cell,
+                    ):
+                        quadrature_mask[offsets[index] : offsets[index + 1]] = True
+            block = actions[piece_offset : piece_offset + count]
+            if not quadrature_mask.all():
+                pieces = self._source_pieces[source_cell]
+                block[:, ~quadrature_mask] = self.source_action.boundary_action_each(
+                    tuple(pieces[local] for _, local in selected),
+                    points[~quadrature_mask],
+                )
+            if quadrature_mask.any():
+                prepared = self._prepared[source_cell]
+                block[:, quadrature_mask] = self.source_action.quadrature_action_each(
+                    tuple(prepared[local] for _, local in selected),
+                    points[quadrature_mask],
+                )
+            piece_offset += count
+        return [
+            (
+                rows,
+                column_array,
+                self._weighted_basis[cell]
+                @ actions[:, offsets[index] : offsets[index + 1]].T,
+            )
+            for index, (cell, rows) in enumerate(
+                zip(target_cells, rows_list, strict=True)
+            )
+        ]
 
 
 class DenseRieszBackend:
@@ -395,6 +642,7 @@ class DenseRieszBackend:
         self.matrix: np.ndarray | None = None
         self.assembly_seconds = 0.0
         self.apply_count = 0
+        self.transpose_count = 0
         self._source_endpoint_evaluations = 0
         self._source_gauss_evaluations = 0
 
@@ -402,9 +650,7 @@ class DenseRieszBackend:
         if self.matrix is not None:
             return self.matrix
         started = perf_counter()
-        dimension = self.mesh_data.dimension
-        indices = np.arange(dimension, dtype=np.int64)
-        evaluator = GalerkinEntryEvaluator(
+        assembler = CellPairAssembler(
             self.mesh_data,
             self.order,
             self.quadrature,
@@ -412,9 +658,12 @@ class DenseRieszBackend:
             source_quadrature_degree=self.source_quadrature_degree,
             admissibility=self.admissibility,
         )
-        matrix = evaluator.block(indices, indices)
-        self._source_endpoint_evaluations = evaluator.source_action.endpoint_evaluations
-        self._source_gauss_evaluations = evaluator.source_action.quadrature_evaluations
+        matrix = np.zeros((self.mesh_data.dimension, self.mesh_data.dimension))
+        all_cells = range(len(self.mesh_data.cell_dofs))
+        for rows, columns, values in assembler.evaluate(all_cells, all_cells):
+            np.add.at(matrix, (rows[:, None], columns[None, :]), values)
+        self._source_endpoint_evaluations = assembler.source_action.endpoint_evaluations
+        self._source_gauss_evaluations = assembler.source_action.quadrature_evaluations
         self.matrix = matrix
         self.assembly_seconds = perf_counter() - started
         return matrix
@@ -422,6 +671,11 @@ class DenseRieszBackend:
     def apply(self, coefficients: np.ndarray) -> np.ndarray:
         self.apply_count += 1
         return self.assemble() @ np.asarray(coefficients, dtype=np.float64)
+
+    def apply_transpose(self, weights: np.ndarray) -> np.ndarray:
+        """Apply the exact transpose of the weak Galerkin matrix."""
+        self.transpose_count += 1
+        return self.assemble().T @ np.asarray(weights, dtype=np.float64)
 
     def diagnostics(self) -> dict[str, float | int | str]:
         matrix = self.assemble()
@@ -441,5 +695,6 @@ class DenseRieszBackend:
             "stored_entries": int(matrix.size),
             "assembly_seconds": self.assembly_seconds,
             "applications": self.apply_count,
+            "transpose_applications": self.transpose_count,
             "relative_asymmetry": float(asymmetry),
         }

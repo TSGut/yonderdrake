@@ -31,9 +31,15 @@ def validate_exterior_bcs(
     required: bool,
     operator_name: str,
 ) -> tuple[Any, ...]:
-    """Validate complete homogeneous exterior boundary conditions."""
+    """Validate complete homogeneous exterior boundary conditions.
+
+    Boundary values and node sets are rank-local, so the checks that depend
+    on them are reduced over the mesh communicator and every rank raises
+    together.
+    """
     import firedrake as fd
     import numpy as np
+    from mpi4py import MPI
 
     if bcs is None:
         if required:
@@ -44,6 +50,8 @@ def validate_exterior_bcs(
     values = tuple(bcs) if isinstance(bcs, (tuple, list)) else (bcs,)
     if not values:
         raise ValueError("bcs must contain at least one homogeneous DirichletBC")
+    comm = space.mesh().comm
+    homogeneous = True
     for bc in values:
         if not hasattr(bc, "function_space") or not hasattr(
             bc, "function_arg"
@@ -59,13 +67,21 @@ def validate_exterior_bcs(
                 is_zero = float(value) == 0.0
             except (TypeError, ValueError):
                 is_zero = False
-        if not is_zero:
-            raise ValueError("boundary conditions must be homogeneous")
+        homogeneous = homogeneous and is_zero
+    if not comm.allreduce(homogeneous, op=MPI.LAND):
+        raise ValueError("boundary conditions must be homogeneous")
     full_nodes = np.unique(fd.DirichletBC(space, 0.0, "on_boundary").nodes)
     supplied_nodes = np.unique(
         np.concatenate([np.asarray(bc.nodes, dtype=np.int64) for bc in values])
     )
-    if full_nodes.size == 0 or not np.array_equal(supplied_nodes, full_nodes):
+    boundary_nodes = int(comm.allreduce(int(full_nodes.size), op=MPI.SUM))
+    covered = bool(
+        comm.allreduce(
+            bool(np.array_equal(supplied_nodes, full_nodes)),
+            op=MPI.LAND,
+        )
+    )
+    if boundary_nodes == 0 or not covered:
         raise ValueError(
             "bcs must collectively cover the complete exterior boundary"
         )

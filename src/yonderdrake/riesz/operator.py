@@ -73,13 +73,14 @@ def RieszFractionalLaplacian(
         raise ValueError("leaf_size must be a positive integer")
     try:
         mass_parameters = dict(
-            mass_solver_parameters
-            or {
+            {
                 "ksp_type": "cg",
                 "ksp_rtol": 1.0e-12,
                 "ksp_atol": 1.0e-15,
                 "pc_type": "jacobi",
             }
+            if mass_solver_parameters is None
+            else mass_solver_parameters
         )
     except (TypeError, ValueError) as error:
         raise TypeError("mass_solver_parameters must be a mapping") from error
@@ -114,7 +115,8 @@ def RieszFractionalLaplacian(
             "RieszFractionalLaplacian supports affine 2D triangle and "
             "3D tetrahedral meshes only"
         )
-    coordinate_degree = mesh.coordinates.function_space().ufl_element().degree()
+    coordinate_element = mesh.coordinates.function_space().ufl_element()
+    coordinate_degree = coordinate_element.degree()
     degree_values = (
         coordinate_degree
         if isinstance(coordinate_degree, tuple)
@@ -123,6 +125,13 @@ def RieszFractionalLaplacian(
     if any(degree != 1 for degree in degree_values):
         raise NotImplementedError(
             "RieszFractionalLaplacian requires degree-1 affine mesh coordinates"
+        )
+    # Firedrake stores periodic coordinates discontinuously, and the source
+    # geometry below indexes them with the continuous vertex numbering.
+    if coordinate_element.family() != "Lagrange":
+        raise ValueError(
+            "RieszFractionalLaplacian requires continuous mesh coordinates; "
+            "periodic meshes cannot define a zero exterior"
         )
     if mesh.comm.size != 1 and assembly == "dense":
         raise NotImplementedError(

@@ -8,9 +8,11 @@ from time import perf_counter
 from typing import Protocol
 
 import numpy as np
+from scipy import sparse
 
 from yonderdrake.riesz.admissibility import _admissible_bounds
 from yonderdrake.riesz.dense import (
+    CellPairAssembler,
     GalerkinEntryEvaluator,
     RieszMeshData,
 )
@@ -61,6 +63,9 @@ class DenseBlock:
     def apply(self, coefficients: np.ndarray, result: np.ndarray) -> None:
         result[self.rows] += self.values @ coefficients[self.columns]
 
+    def apply_transpose(self, weights: np.ndarray, result: np.ndarray) -> None:
+        result[self.columns] += self.values.T @ weights[self.rows]
+
 
 @dataclass(frozen=True)
 class LowRankBlock:
@@ -79,6 +84,9 @@ class LowRankBlock:
 
     def apply(self, coefficients: np.ndarray, result: np.ndarray) -> None:
         result[self.rows] += self.left @ (self.right.T @ coefficients[self.columns])
+
+    def apply_transpose(self, weights: np.ndarray, result: np.ndarray) -> None:
+        result[self.columns] += self.right @ (self.left.T @ weights[self.rows])
 
 
 def _support_bounds(mesh_data: RieszMeshData) -> tuple[np.ndarray, np.ndarray]:
@@ -255,6 +263,64 @@ def _aca(
     return np.column_stack(left_factors), np.column_stack(right_factors)
 
 
+def _near_field_entries(
+    mesh_data: RieszMeshData,
+    assembler: CellPairAssembler,
+    requests: list[tuple[np.ndarray, np.ndarray]],
+    *,
+    cells_per_batch: int = 16,
+) -> sparse.csr_matrix:
+    """Assemble the entries of the requested blocks one target batch at a time.
+
+    A requested row needs every source cell of its requested columns on every
+    target cell of its own support. Consecutive target cells are batched and
+    ask for the union of their needs, which keeps the kernel calls batched at
+    the price of a few entries outside the requests; those may be accumulated
+    partially and are never read.
+    """
+    needed: list[set[int]] = [set() for _ in range(mesh_data.dimension)]
+    for rows, columns in requests:
+        column_set = {int(column) for column in columns}
+        for row in rows:
+            needed[int(row)].update(column_set)
+    row_parts: list[np.ndarray] = []
+    column_parts: list[np.ndarray] = []
+    value_parts: list[np.ndarray] = []
+    cell_count = len(mesh_data.cell_dofs)
+    for start in range(0, cell_count, cells_per_batch):
+        batch = list(range(start, min(start + cells_per_batch, cell_count)))
+        columns_needed: set[int] = set()
+        for target_cell in batch:
+            for row in mesh_data.cell_dofs[target_cell]:
+                columns_needed |= needed[int(row)]
+        source_cells = sorted(
+            {
+                source_cell
+                for column in columns_needed
+                for source_cell in mesh_data.support_cells[column]
+            }
+        )
+        if not source_cells:
+            continue
+        for rows, columns, values in assembler.evaluate(
+            batch,
+            source_cells,
+            columns_needed,
+        ):
+            row_parts.append(np.repeat(rows, columns.size))
+            column_parts.append(np.tile(columns, rows.size))
+            value_parts.append(values.ravel())
+    shape = (mesh_data.dimension, mesh_data.dimension)
+    if not value_parts:
+        return sparse.csr_matrix(shape)
+    return sparse.coo_matrix(
+        (
+            np.concatenate(value_parts),
+            (np.concatenate(row_parts), np.concatenate(column_parts)),
+        ),
+        shape=shape,
+    ).tocsr()
+
 class HierarchicalRieszBackend:
     """Compress well-separated Galerkin blocks with ACA."""
 
@@ -282,6 +348,7 @@ class HierarchicalRieszBackend:
         self.build_seconds = 0.0
         self.apply_seconds = 0.0
         self.apply_count = 0
+        self.transpose_count = 0
         self._admissible_blocks = 0
         self._near_field_blocks = 0
         self._cluster_count = 0
@@ -322,26 +389,23 @@ class HierarchicalRieszBackend:
             self.source_evaluation,
             self.source_quadrature_degree,
         )
-        near_evaluator = GalerkinEntryEvaluator(
-            self.mesh_data,
-            self.order,
-            self.quadrature,
-            cache=True,
-            admissibility=self.admissibility,
-            pair_admissible=False,
-            source_action=source_action,
-        )
+        # Cluster admissibility bounds DOF boxes, not the cells that make up
+        # each support, so far blocks still route every cell pair by the
+        # same per-cell test the dense and matrix-free backends use.
         far_evaluator = GalerkinEntryEvaluator(
             self.mesh_data,
             self.order,
             self.quadrature,
             cache=True,
             admissibility=self.admissibility,
-            pair_admissible=True,
+            pair_admissible=None,
             source_action=source_action,
-            prepared_supports=near_evaluator.prepared_supports,
         )
         blocks: list[DenseBlock | LowRankBlock] = []
+        # Near leaves are recorded first and filled in one cell-pair sweep
+        # below; sampling them entry by entry would revisit every cell pair
+        # once per basis-function pair.
+        near_leaves: list[tuple[int, np.ndarray, np.ndarray]] = []
 
         def add_blocks(row_cluster: Cluster, column_cluster: Cluster) -> None:
             if _admissible(
@@ -368,14 +432,14 @@ class HierarchicalRieszBackend:
                 self._admissible_blocks += 1
                 return
             if row_cluster.is_leaf and column_cluster.is_leaf:
+                near_leaves.append(
+                    (len(blocks), row_cluster.indices, column_cluster.indices)
+                )
                 blocks.append(
                     DenseBlock(
                         row_cluster.indices,
                         column_cluster.indices,
-                        near_evaluator.block(
-                            row_cluster.indices,
-                            column_cluster.indices,
-                        ),
+                        np.empty((0, 0)),
                     )
                 )
                 self._near_field_blocks += 1
@@ -403,12 +467,25 @@ class HierarchicalRieszBackend:
                 add_blocks(row_cluster, column_cluster.right)
 
         add_blocks(root, root)
-        self._entry_evaluations = (
-            near_evaluator.evaluation_count + far_evaluator.evaluation_count
+        near_entries = _near_field_entries(
+            self.mesh_data,
+            CellPairAssembler(
+                self.mesh_data,
+                self.order,
+                self.quadrature,
+                pair_admissible=False,
+                source_action=source_action,
+            ),
+            [(rows, columns) for _, rows, columns in near_leaves],
         )
+        near_count = 0
+        for position, rows, columns in near_leaves:
+            values = near_entries[rows][:, columns].toarray()
+            blocks[position] = DenseBlock(rows, columns, values)
+            near_count += values.size
+        self._entry_evaluations = near_count + far_evaluator.evaluation_count
         self._source_endpoint_evaluations = source_action.endpoint_evaluations
         self._source_gauss_evaluations = source_action.quadrature_evaluations
-        near_evaluator.clear_cache()
         far_evaluator.clear_cache()
         self.blocks = tuple(blocks)
         self.build_seconds = perf_counter() - started
@@ -425,6 +502,21 @@ class HierarchicalRieszBackend:
         for block in blocks:
             block.apply(values, result)
         self.apply_count += 1
+        self.apply_seconds += perf_counter() - started
+        return result
+
+    def apply_transpose(self, weights: np.ndarray) -> np.ndarray:
+        """Apply the exact transpose of the compressed weak matrix."""
+        values = np.asarray(weights, dtype=np.float64)
+        dimension = self.mesh_data.coordinates.shape[0]
+        if values.shape != (dimension,):
+            raise ValueError(f"weights must have shape ({dimension},)")
+        blocks = self.build()
+        started = perf_counter()
+        result = np.zeros_like(values)
+        for block in blocks:
+            block.apply_transpose(values, result)
+        self.transpose_count += 1
         self.apply_seconds += perf_counter() - started
         return result
 
@@ -472,5 +564,6 @@ class HierarchicalRieszBackend:
             "entry_evaluations": self._entry_evaluations,
             "build_seconds": self.build_seconds,
             "applications": self.apply_count,
+            "transpose_applications": self.transpose_count,
             "apply_seconds": self.apply_seconds,
         }

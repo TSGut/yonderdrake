@@ -137,7 +137,10 @@ def test_periodic_linearization_matrix_and_adjoint() -> None:
 
     test = fd.TestFunction(space)
     covector = fd.assemble(fd.inner(direction, test) * fd.dx)
+    applications = operator.diagnostics()["applications"]
     adjoint = fd.assemble(fd.action(fd.adjoint(jacobian), covector))
+    # The symmetric multiplier map needs one FFT, not one per column.
+    assert operator.diagnostics()["applications"] == applications + 1
     reference = fd.Cofunction(space.dual())
     with covector.dat.vec_ro as source, reference.dat.vec as target:
         matrix.petscmat.multTranspose(source, target)

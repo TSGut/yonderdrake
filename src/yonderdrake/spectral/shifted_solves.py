@@ -5,6 +5,8 @@ from __future__ import annotations
 from math import exp
 from typing import Any
 
+import numpy as np
+
 
 class ShiftedSolveManager:
     """Apply a sinc approximation with cached or streamed shifted solves."""
@@ -122,6 +124,21 @@ class ShiftedSolveManager:
         for bc in self.bcs:
             bc.zero(field)
 
+    def _remove_component_means(self) -> None:
+        """Project the source off the constants of every value component."""
+        fd = self._fd
+        shape = self.space.value_shape
+        if shape == ():
+            mean = float(fd.assemble(self._source * fd.dx)) / self._volume
+            self._source -= mean
+            return
+        means = np.empty(shape, dtype=np.float64)
+        for index in np.ndindex(shape):
+            means[index] = (
+                float(fd.assemble(self._source[index] * fd.dx)) / self._volume
+            )
+        self._source.dat.data[:] -= means
+
     def _stream_solver(self, y: float) -> Any:
         if self._stream_data is None:
             raise RuntimeError("streaming solver data is unavailable")
@@ -140,8 +157,7 @@ class ShiftedSolveManager:
             self._source.interpolate(operand)
         self._zero_boundary(self._source)
         if self._natural_neumann:
-            mean = float(fd.assemble(self._source * fd.dx)) / self._volume
-            self._source -= mean
+            self._remove_component_means()
         fd.assemble(self._mass_action_form, tensor=self._mass_rhs)
         fd.assemble(self._stiffness_action_form, tensor=self._stiffness_rhs)
         self._zero_boundary(self._mass_rhs)

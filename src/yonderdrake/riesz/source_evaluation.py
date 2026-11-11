@@ -14,6 +14,7 @@ from yonderdrake.riesz.outer_quadrature import (
 from yonderdrake.riesz.triangle_action import (
     SimplexPiece,
     SingularPointError,
+    _scaled_piecewise_affine_action_each,
     _scaled_piecewise_affine_action_many,
     riesz_normalization,
 )
@@ -108,10 +109,27 @@ class SourceActionEvaluator:
             np.asarray(targets, dtype=np.float64),
             self.order,
             self.endpoint_scale,
-            tetrahedron_edge_evaluation=(
-                "automatic" if self.mode == "hybrid" else "appell"
-            ),
+            tetrahedron_edge_evaluation=self._tetrahedron_edge_evaluation,
         )
+
+    def boundary_action_each(
+        self,
+        pieces: tuple[SimplexPiece, ...],
+        targets: np.ndarray,
+    ) -> np.ndarray:
+        """Evaluate source pieces separately, one row per piece."""
+        self.endpoint_evaluations += len(pieces)
+        return _scaled_piecewise_affine_action_each(
+            pieces,
+            np.asarray(targets, dtype=np.float64),
+            self.order,
+            self.endpoint_scale,
+            tetrahedron_edge_evaluation=self._tetrahedron_edge_evaluation,
+        )
+
+    @property
+    def _tetrahedron_edge_evaluation(self) -> Literal["automatic", "appell"]:
+        return "automatic" if self.mode == "hybrid" else "appell"
 
     def uses_quadrature(self, *, admissible: bool, coincident: bool) -> bool:
         """Return whether one source pair follows the Gaussian route."""
@@ -126,6 +144,33 @@ class SourceActionEvaluator:
         points = np.asarray(targets, dtype=np.float64)
         if not sources:
             return np.zeros(points.shape[0], dtype=np.float64)
+        kernel, weighted_values = self._quadrature_kernel(sources, points)
+        self.quadrature_evaluations += len(sources)
+        return -self.normalization * (kernel @ weighted_values)
+
+    def quadrature_action_each(
+        self,
+        sources: tuple[PreparedSourcePiece, ...],
+        targets: np.ndarray,
+    ) -> np.ndarray:
+        """Evaluate smooth source cells separately, one row per source."""
+        points = np.asarray(targets, dtype=np.float64)
+        if not sources:
+            return np.zeros((0, points.shape[0]), dtype=np.float64)
+        kernel, weighted_values = self._quadrature_kernel(sources, points)
+        offsets = np.cumsum([0] + [source.points.shape[0] for source in sources])
+        self.quadrature_evaluations += len(sources)
+        return -self.normalization * np.add.reduceat(
+            kernel * weighted_values[None, :],
+            offsets[:-1],
+            axis=1,
+        ).T
+
+    def _quadrature_kernel(
+        self,
+        sources: tuple[PreparedSourcePiece, ...],
+        points: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
         source_points = np.concatenate([source.points for source in sources])
         weighted_values = np.concatenate([source.weighted_values for source in sources])
         origin = points[0] if points.shape[0] else source_points[0]
@@ -158,5 +203,4 @@ class SourceActionEvaluator:
             squared_distances,
             -0.5 * (self.dimension + 2.0 * self.order),
         )
-        self.quadrature_evaluations += len(sources)
-        return -self.normalization * (kernel @ weighted_values)
+        return kernel, weighted_values

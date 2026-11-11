@@ -1,4 +1,4 @@
-"""Two-rank ownership check for the non-stored Riesz backend."""
+"""Two- and four-rank checks for the distributed Riesz backends."""
 
 from __future__ import annotations
 
@@ -7,7 +7,10 @@ import pytest
 
 fd = pytest.importorskip("firedrake")
 
+from mpi4py import MPI  # noqa: E402
+
 from yonderdrake import RieszFractionalLaplacian  # noqa: E402
+from yonderdrake.riesz.dense import unshared_facets  # noqa: E402
 
 
 def assert_distributed_linearization(
@@ -55,6 +58,12 @@ def distributed_matfree_check(expected_size: int) -> None:
     distributed_weak = fd.assemble(fd.inner(action, test) * fd.dx)
 
     manager = operator.operator_data["manager"]
+    # Exterior facets come from the mesh, so partition boundaries are not
+    # fitted as domain boundary: the gathered mesh sees exactly the facets
+    # no other cell shares, with the same local (opposite-vertex) indices.
+    mesh_data = manager.backend.mesh_data
+    assert mesh_data.exterior_facets == unshared_facets(mesh_data.geometry_cells)
+    assert sum(len(cell_facets) for cell_facets in mesh_data.exterior_facets) == 8
     with u.dat.vec_ro as vector:
         start, end = vector.getOwnershipRange()
         local_values = np.asarray(vector.array_r).copy()
@@ -111,7 +120,7 @@ def distributed_hmatrix_check(expected_size: int, degree: int) -> None:
     assert diagnostics["distribution"] == "rank_block"
     assert diagnostics["replicated_source_dofs"] == 0
     assert diagnostics["admissible_blocks"] > 0
-    if expected_size == 2 and degree == 1:
+    if expected_size == 2:
         direction = fd.Function(space).interpolate(0.1 + x * y)
         assert_distributed_linearization(
             space,
@@ -119,6 +128,8 @@ def distributed_hmatrix_check(expected_size: int, degree: int) -> None:
             operator,
             direction,
         )
+        # One reverse exchange, not one application per degree of freedom.
+        assert operator.diagnostics()["transpose_applications"] == 1
 
 
 def distributed_tetrahedral_hmatrix_check(expected_size: int, degree: int) -> None:
@@ -157,6 +168,9 @@ def distributed_tetrahedral_hmatrix_check(expected_size: int, degree: int) -> No
     diagnostics = operator.diagnostics()
     assert diagnostics["distribution"] == "rank_block"
     assert diagnostics["replicated_source_dofs"] == 0
+    direction = fd.Function(space).interpolate(0.1 + x * y - 0.2 * z)
+    assert_distributed_linearization(space, source, operator, direction)
+    assert operator.diagnostics()["transpose_applications"] == 1
 
 
 @pytest.mark.parallel(nprocs=2)
@@ -202,3 +216,64 @@ def test_dense_backend_rejects_distributed_mesh() -> None:
 @pytest.mark.verification
 def test_distributed_hmatrix_four_ranks() -> None:
     distributed_hmatrix_check(4, 1)
+
+
+@pytest.mark.parallel(nprocs=4)
+@pytest.mark.verification
+def test_exterior_bcs_validate_collectively_four_ranks() -> None:
+    # Boundary values and node sets are rank-local. The inhomogeneity below
+    # lives on one rank only, and the partial marker is owned by at most two
+    # ranks, so the other ranks accept the conditions locally and must be told
+    # collectively; a rank-local verdict would deadlock in the first collective
+    # call of the operator build.
+    mesh = fd.RectangleMesh(8, 2, 4.0, 1.0)
+    assert mesh.comm.size == 4
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    x, y = fd.SpatialCoordinate(mesh)
+    u = fd.Function(space).interpolate(x * (4.0 - x) * y * (1.0 - y))
+    options = {
+        "assembly": "matfree",
+        "source_evaluation": "hybrid",
+        "source_quadrature_degree": 8,
+        "target_quadrature_degree": 3,
+    }
+
+    # A Function-valued homogeneous condition is accepted, and the assembled
+    # action vanishes on every rank's boundary nodes.
+    zero = fd.Function(space)
+    operator = RieszFractionalLaplacian(
+        u,
+        0.7,
+        bcs=fd.DirichletBC(space, zero, "on_boundary"),
+        **options,
+    )
+    action = fd.assemble(operator)
+    boundary = fd.DirichletBC(space, 0.0, "on_boundary").nodes
+    local_values = np.asarray(action.dat.data_ro)
+    owned = boundary[boundary < local_values.size]
+    np.testing.assert_allclose(local_values[owned], 0.0)
+    assert fd.norm(action) > 0.0
+
+    inhomogeneous = fd.Function(space)
+    values = inhomogeneous.dat.data
+    if mesh.comm.rank == 1 and values.size:
+        values[0] = 1.0
+    assert mesh.comm.allreduce(int(np.any(values != 0.0)), op=MPI.SUM) == 1
+    with pytest.raises(ValueError, match="homogeneous"):
+        RieszFractionalLaplacian(
+            u,
+            0.7,
+            bcs=fd.DirichletBC(space, inhomogeneous, "on_boundary"),
+            **options,
+        )
+    with pytest.raises(ValueError, match="complete exterior boundary"):
+        RieszFractionalLaplacian(
+            u,
+            0.7,
+            bcs=fd.DirichletBC(space, 0.0, 1),
+            **options,
+        )
+    with pytest.raises(ValueError, match="bcs is required"):
+        RieszFractionalLaplacian(u, 0.7, **options)
+    # Below s = 1/2 the trace is free and no condition is needed.
+    assert fd.norm(fd.assemble(RieszFractionalLaplacian(u, 0.3, **options))) > 0.0

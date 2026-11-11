@@ -450,7 +450,7 @@ def triangle_quadratic_action(
     point: object,
     order: float,
 ) -> float:
-    """Fractional Laplacian of one zero-extended triangle polynomial."""
+    """Fractional Laplacian of one zero-extended triangle quadratic."""
     x = np.asarray(point, dtype=np.float64)
     if x.shape != (2,):
         raise ValueError("point must be a vector of length 2")
@@ -541,21 +541,40 @@ def _scaled_piecewise_affine_action_many(
     tetrahedron_edge_evaluation: Literal["automatic", "appell"] = "appell",
 ) -> np.ndarray:
     """Evaluate a piecewise polynomial on a batch of interior targets."""
+    if not pieces:
+        return np.zeros(points.shape[0], dtype=np.float64)
+    return _scaled_piecewise_affine_action_each(
+        pieces,
+        points,
+        order,
+        scale,
+        tetrahedron_edge_evaluation=tetrahedron_edge_evaluation,
+    ).sum(axis=0)
+
+
+def _scaled_piecewise_affine_action_each(
+    pieces: tuple[SimplexPiece, ...],
+    points: np.ndarray,
+    order: float,
+    scale: float,
+    *,
+    tetrahedron_edge_evaluation: Literal["automatic", "appell"] = "appell",
+) -> np.ndarray:
+    """Evaluate every piece separately, one row of targets per piece."""
+    result = np.zeros((len(pieces), points.shape[0]), dtype=np.float64)
     if pieces and int(pieces[0].geometry.dimension) == 3:
         from yonderdrake.riesz.tetrahedron_action import (
             _tetrahedron_piece_action_many_unchecked,
         )
 
-        result = np.zeros(points.shape[0], dtype=np.float64)
-        for piece in pieces:
-            result += _tetrahedron_piece_action_many_unchecked(
+        for index, piece in enumerate(pieces):
+            result[index] = _tetrahedron_piece_action_many_unchecked(
                 piece,
                 points,
                 order,
                 edge_evaluation=tetrahedron_edge_evaluation,
             )
         return result
-    result = np.zeros(points.shape[0], dtype=np.float64)
-    for piece in pieces:
-        result += _piece_boundary_action_many(piece, points, order)
+    for index, piece in enumerate(pieces):
+        result[index] = _piece_boundary_action_many(piece, points, order)
     return scale * result

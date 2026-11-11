@@ -37,11 +37,22 @@ def tetrahedron_source_piece() -> SimplexPiece:
 
 @pytest.mark.verification
 @pytest.mark.parametrize("order", [0.1, 0.5, 0.9])
-def test_source_modes_agree_on_well_separated_pairs(order: float) -> None:
-    piece = source_piece()
-    targets = np.array([[4.0, 3.0], [5.0, -2.0]])
-    endpoint = SourceActionEvaluator(2, order, "endpoint", 8)
-    hybrid = SourceActionEvaluator(2, order, "hybrid", 8)
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_source_modes_agree_on_well_separated_pairs(
+    dimension: int,
+    order: float,
+) -> None:
+    # The Gauss route samples the plain kernel; the endpoint route is the
+    # boundary reduction (edge integrals in 2D, Appell face moments in 3D).
+    # Measured agreement is 2e-10 in 2D and 2e-9 in 3D at degree 8.
+    if dimension == 2:
+        piece = source_piece()
+        targets = np.array([[4.0, 3.0], [5.0, -2.0]])
+    else:
+        piece = tetrahedron_source_piece()
+        targets = np.array([[4.0, 3.0, 5.0], [6.0, -2.0, 3.0]])
+    endpoint = SourceActionEvaluator(dimension, order, "endpoint", 8)
+    hybrid = SourceActionEvaluator(dimension, order, "hybrid", 8)
     expected = endpoint.action(
         endpoint.prepare(piece),
         targets,
@@ -54,8 +65,11 @@ def test_source_modes_agree_on_well_separated_pairs(order: float) -> None:
         admissible=True,
         coincident=False,
     )
-    np.testing.assert_allclose(sampled, expected, rtol=9.0e-10, atol=2.0e-13)
-    assert hybrid.quadrature_evaluations > 0
+    assert np.all(np.abs(expected) > 1.0e-7)
+    np.testing.assert_allclose(sampled, expected, rtol=8.0e-9, atol=0.0)
+    assert hybrid.quadrature_evaluations == 1
+    assert hybrid.endpoint_evaluations == 0
+    assert endpoint.quadrature_evaluations == 0
 
 
 @pytest.mark.unit
@@ -139,21 +153,6 @@ def test_three_dimensional_boundary_route_follows_source_evaluation(
         coincident=False,
     )
     assert calls == [expected_edge_evaluation]
-
-
-@pytest.mark.unit
-def test_three_dimensional_hybrid_keeps_source_quadrature_for_far_pairs() -> None:
-    evaluator = SourceActionEvaluator(3, 0.4, "hybrid", 8)
-    piece = tetrahedron_source_piece()
-    result = evaluator.action(
-        evaluator.prepare(piece),
-        np.array([[4.0, 3.0, 5.0]]),
-        admissible=True,
-        coincident=False,
-    )
-    assert np.all(np.isfinite(result))
-    assert evaluator.quadrature_evaluations == 1
-    assert evaluator.endpoint_evaluations == 0
 
 
 @pytest.mark.unit

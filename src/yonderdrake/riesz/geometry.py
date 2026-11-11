@@ -1,4 +1,4 @@
-"""Robust affine-simplex geometry independent of Firedrake."""
+"""Affine-simplex geometry with scale-relative degeneracy checks, without Firedrake."""
 
 from __future__ import annotations
 

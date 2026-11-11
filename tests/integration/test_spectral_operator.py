@@ -39,11 +39,25 @@ def dense_reference(space, bc, u, order: float) -> np.ndarray:
 
 
 @pytest.mark.verification
-def test_spectral_action_matches_generalized_eigendecomposition() -> None:
-    mesh = fd.UnitIntervalMesh(6)
-    space = fd.FunctionSpace(mesh, "CG", 1)
-    x = fd.SpatialCoordinate(mesh)
-    u = fd.Function(space).interpolate(fd.sin(fd.pi * x[0]))
+@pytest.mark.parametrize("dimension", [1, 2])
+def test_spectral_action_matches_generalized_eigendecomposition(
+    dimension: int,
+) -> None:
+    # Dense generalized eigendecomposition of the interior (Dirichlet) block;
+    # measured agreement 2e-8 in 2D at this sinc target.
+    if dimension == 1:
+        mesh = fd.UnitIntervalMesh(6)
+        space = fd.FunctionSpace(mesh, "CG", 1)
+        x = fd.SpatialCoordinate(mesh)
+        u = fd.Function(space).interpolate(fd.sin(fd.pi * x[0]))
+    else:
+        mesh = fd.UnitSquareMesh(3, 3)
+        space = fd.FunctionSpace(mesh, "CG", 1)
+        x, y = fd.SpatialCoordinate(mesh)
+        u = fd.Function(space).interpolate(
+            fd.sin(fd.pi * x) * fd.sin(fd.pi * y)
+            + 0.3 * x * (1.0 - x) * y * (1.0 - y)
+        )
     bc = fd.DirichletBC(space, 0.0, "on_boundary")
     order = 0.6
     operator = SpectralFractionalLaplacian(
@@ -56,7 +70,13 @@ def test_spectral_action_matches_generalized_eigendecomposition() -> None:
     )
     result = fd.assemble(operator)
     reference = dense_reference(space, bc, u, order)
-    np.testing.assert_allclose(result.dat.data_ro, reference, rtol=2.0e-5)
+    assert np.linalg.norm(reference) > 0.1
+    np.testing.assert_allclose(
+        result.dat.data_ro,
+        reference,
+        rtol=2.0e-5,
+        atol=2.0e-5 * np.max(np.abs(reference)),
+    )
     test = fd.TestFunction(space)
     weak_result = fd.assemble(fd.inner(operator, test) * fd.dx)
     weak_reference = fd.assemble(fd.inner(result, test) * fd.dx)
@@ -229,7 +249,67 @@ def test_spectral_neumann_eigenfunction_and_constant_nullspace() -> None:
 
 
 @pytest.mark.verification
+def test_spectral_neumann_acts_componentwise_on_vector_fields() -> None:
+    mesh = fd.UnitSquareMesh(6, 6)
+    scalar_space = fd.FunctionSpace(mesh, "CG", 1)
+    vector_space = fd.VectorFunctionSpace(mesh, "CG", 1)
+    x, y = fd.SpatialCoordinate(mesh)
+    order = 0.6
+    options = {
+        "sinc_truncation_target": 1.0e-8,
+        "shift_cache": "all",
+        "shift_solver_parameters": {"ksp_type": "preonly", "pc_type": "lu"},
+    }
+    components = (fd.cos(fd.pi * x) + 2.0, fd.cos(fd.pi * y) * x - 3.0)
+
+    vector_field = fd.Function(vector_space).interpolate(
+        fd.as_vector(components)
+    )
+    vector_action = fd.assemble(
+        SpectralFractionalLaplacian(vector_field, order, **options)
+    )
+    for component, expression in enumerate(components):
+        scalar_field = fd.Function(scalar_space).interpolate(expression)
+        scalar_action = fd.assemble(
+            SpectralFractionalLaplacian(scalar_field, order, **options)
+        )
+        np.testing.assert_allclose(
+            vector_action.dat.data_ro[:, component],
+            scalar_action.dat.data_ro,
+            rtol=0.0,
+            atol=1.0e-10,
+        )
+
+    constant = fd.Function(vector_space).interpolate(fd.as_vector((1.0, -2.0)))
+    constant_action = fd.assemble(
+        SpectralFractionalLaplacian(constant, order, **options)
+    )
+    assert fd.norm(constant_action) < 2.0e-10
+
+
+def neumann_dense_solve(space, forcing, order: float) -> np.ndarray:
+    """Solve ``A^s u = f`` by the Neumann eigendecomposition, mean zero."""
+    trial = fd.TrialFunction(space)
+    test = fd.TestFunction(space)
+    mass = fd.assemble(fd.inner(trial, test) * fd.dx)
+    stiffness = fd.assemble(fd.inner(fd.grad(trial), fd.grad(test)) * fd.dx)
+    mass_array = mass.petscmat.convert("dense").getDenseArray()
+    stiffness_array = stiffness.petscmat.convert("dense").getDenseArray()
+    eigenvalues, eigenvectors = scipy_linalg.eigh(stiffness_array, mass_array)
+    coefficients = eigenvectors.T @ mass_array @ forcing.dat.data_ro
+    # The constant mode carries the zero eigenvalue and no forcing.
+    assert abs(eigenvalues[0]) < 1.0e-10 * eigenvalues[1]
+    assert abs(coefficients[0]) < 1.0e-10
+    coefficients[0] = 0.0
+    eigenvalues[0] = 1.0
+    solution = eigenvectors @ (eigenvalues ** (-order) * coefficients)
+    return solution - np.sum(mass_array @ solution) / np.sum(mass_array)
+
+
+@pytest.mark.verification
 def test_spectral_neumann_balanced_source_sink() -> None:
+    # The mean-zero steady solve against the dense Neumann eigen-solution;
+    # measured agreement 3e-6 at this sinc target.
     mesh = fd.UnitIntervalMesh(24)
     space = fd.FunctionSpace(mesh, "CG", 1)
     x = fd.SpatialCoordinate(mesh)[0]
@@ -274,6 +354,14 @@ def test_spectral_neumann_balanced_source_sink() -> None:
     potential -= float(fd.assemble(potential * fd.dx))
 
     assert abs(float(fd.assemble(potential * fd.dx))) < 2.0e-12
+    expected = neumann_dense_solve(space, forcing, 0.6)
+    assert np.linalg.norm(expected) > 0.1
+    np.testing.assert_allclose(
+        potential.dat.data_ro,
+        expected,
+        rtol=1.0e-4,
+        atol=1.0e-4 * np.max(np.abs(expected)),
+    )
     coordinates = np.asarray(mesh.coordinates.dat.data_ro).reshape(-1)
     start_node = int(np.argmin(np.abs(coordinates - 0.15)))
     goal_node = int(np.argmin(np.abs(coordinates - 0.85)))

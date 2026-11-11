@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from firedrake import Function
+from firedrake import Cofunction, Function, assemble_method
 from petsc4py import PETSc
 
 from yonderdrake._external import LinearExternalOperator
@@ -39,20 +39,11 @@ class PeriodicApplyManager:
             )
         )
 
-    def apply(self, operand: Any) -> Function:
-        try:
-            self._source.assign(operand)
-        except NotImplementedError:
-            self._source.interpolate(operand)
-        with self._source.dat.vec_ro as vector:
-            start, end = vector.getOwnershipRange()
+    def _apply_coefficients(self, field: Any, target: Any) -> Any:
+        with field.dat.vec_ro as vector:
             local_values = np.asarray(vector.array_r).copy()
         values = self.backend.apply(local_values)
-        result = self._fd.Function(
-            self.space,
-            name="periodic_fractional_action",
-        )
-        with result.dat.vec as vector:
+        with target.dat.vec as vector:
             start, end = vector.getOwnershipRange()
             indices = np.arange(start, end, dtype=PETSc.IntType)
             vector.setValues(
@@ -61,7 +52,28 @@ class PeriodicApplyManager:
                 addv=PETSc.InsertMode.INSERT_VALUES,
             )
             vector.assemble()
-        return result
+        return target
+
+    def apply(self, operand: Any) -> Function:
+        try:
+            self._source.assign(operand)
+        except NotImplementedError:
+            self._source.interpolate(operand)
+        return self._apply_coefficients(
+            self._source,
+            self._fd.Function(self.space, name="periodic_fractional_action"),
+        )
+
+    def apply_adjoint(self, covector: Any) -> Cofunction:
+        """Apply the transpose of the nodal multiplier map.
+
+        The multiplier is real and even in the wave number, so the map is
+        symmetric and the transpose is the same FFT application.
+        """
+        return self._apply_coefficients(
+            covector,
+            Cofunction(self.space.dual(), name="periodic_fractional_adjoint"),
+        )
 
     def diagnostics(self) -> dict[str, Any]:
         result = self.backend.diagnostics()
@@ -80,6 +92,15 @@ class PeriodicExternalOperator(LinearExternalOperator):
             self.operator_data["grid"],
             self.operator_data["order"],
         )
+
+    @assemble_method(1, (None, 0))
+    def assemble_jacobian_adjoint_action(
+        self,
+        *,
+        assembly_opts: Any = None,
+    ) -> Cofunction:
+        del assembly_opts
+        return self._manager().apply_adjoint(self.argument_slots()[0])
 
     def diagnostics(self) -> dict[str, Any]:
         manager = self.operator_data.get("manager")

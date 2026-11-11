@@ -6,6 +6,8 @@ import pytest
 
 fd = pytest.importorskip("firedrake")
 
+from mpi4py import MPI  # noqa: E402
+
 from yonderdrake import SpectralFractionalLaplacian  # noqa: E402
 
 
@@ -105,3 +107,47 @@ def test_distributed_spectral_two_ranks() -> None:
 @pytest.mark.verification
 def test_distributed_spectral_four_ranks() -> None:
     distributed_spectral_check(4)
+
+
+@pytest.mark.parallel(nprocs=4)
+@pytest.mark.verification
+def test_exterior_bcs_validate_collectively_four_ranks() -> None:
+    # Interior ranks of a partitioned interval own no boundary nodes, so the
+    # rank-local node sets disagree and the validation must be collective.
+    mesh = fd.UnitIntervalMesh(16)
+    assert mesh.comm.size == 4
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    local_boundary_nodes = fd.DirichletBC(space, 0.0, "on_boundary").nodes.size
+    assert mesh.comm.allreduce(local_boundary_nodes, op=MPI.MIN) == 0
+    u = fd.Function(space)
+    options = {
+        "sinc_truncation_target": 1.0e-4,
+        "shift_solver_parameters": {"ksp_type": "preonly", "pc_type": "lu"},
+    }
+
+    operator = SpectralFractionalLaplacian(
+        u,
+        0.5,
+        bcs=fd.DirichletBC(space, 0.0, "on_boundary"),
+        **options,
+    )
+    assert fd.norm(fd.assemble(operator)) == 0.0
+
+    inhomogeneous = fd.Function(space)
+    values = inhomogeneous.dat.data
+    if mesh.comm.rank == 1 and values.size:
+        values[0] = 1.0
+    with pytest.raises(ValueError, match="homogeneous"):
+        SpectralFractionalLaplacian(
+            u,
+            0.5,
+            bcs=fd.DirichletBC(space, inhomogeneous, "on_boundary"),
+            **options,
+        )
+    with pytest.raises(ValueError, match="complete exterior boundary"):
+        SpectralFractionalLaplacian(
+            u,
+            0.5,
+            bcs=fd.DirichletBC(space, 0.0, 1),
+            **options,
+        )

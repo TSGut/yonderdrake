@@ -57,8 +57,7 @@ def SpectralFractionalLaplacian(
     )
     try:
         shift_parameters = dict(
-            shift_solver_parameters
-            or (
+            (
                 {
                     "ksp_type": "preonly",
                     "pc_type": "lu",
@@ -70,10 +69,13 @@ def SpectralFractionalLaplacian(
                     "ksp_rtol": 1.0e-12,
                 }
             )
+            if shift_solver_parameters is None
+            else shift_solver_parameters
         )
         mass_parameters = dict(
-            mass_solver_parameters
-            or {"ksp_type": "preonly", "pc_type": "lu"}
+            {"ksp_type": "preonly", "pc_type": "lu"}
+            if mass_solver_parameters is None
+            else mass_solver_parameters
         )
     except (TypeError, ValueError) as error:
         raise TypeError("solver parameters must be mappings") from error

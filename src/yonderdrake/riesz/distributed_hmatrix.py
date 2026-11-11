@@ -10,6 +10,7 @@ import numpy as np
 from mpi4py import MPI
 from scipy.spatial import ConvexHull
 
+from yonderdrake.riesz.admissibility import _admissible_cells
 from yonderdrake.riesz.geometry import SimplexGeometry
 from yonderdrake.riesz.hmatrix import (
     Cluster,
@@ -34,15 +35,33 @@ class DistributedTargetPart:
 
 
 @dataclass(frozen=True)
-class DistributedDof:
-    global_index: int
+class DistributedColumn:
+    """What a source rank's degree of freedom looks like to other ranks.
+
+    Clustering needs the coordinate and support box, entry evaluation the
+    support pieces; the owner's target quadrature never leaves the owner.
+    """
+
     coordinate: np.ndarray
     support: tuple[SimplexPiece, ...]
+    support_lower: np.ndarray
+    support_upper: np.ndarray
+
+
+@dataclass(frozen=True)
+class DistributedDof(DistributedColumn):
+    global_index: int
     row_points: np.ndarray
     row_weights: np.ndarray
     row_parts: tuple[DistributedTargetPart, ...]
-    support_lower: np.ndarray
-    support_upper: np.ndarray
+
+    def column(self) -> DistributedColumn:
+        return DistributedColumn(
+            self.coordinate,
+            self.support,
+            self.support_lower,
+            self.support_upper,
+        )
 
 
 @dataclass(frozen=True)
@@ -91,20 +110,22 @@ class PairEntryEvaluator:
     def __init__(
         self,
         rows: tuple[DistributedDof, ...],
-        columns: tuple[DistributedDof, ...],
+        columns: tuple[DistributedColumn, ...],
         order: float,
         *,
         source_evaluation: SourceEvaluation = "endpoint",
         source_quadrature_degree: int = 4,
-        pair_admissible: bool = False,
+        admissibility: float = 1.0,
+        pair_admissible: bool | None = False,
         source_action: SourceActionEvaluator | None = None,
         prepared_supports: tuple[tuple[PreparedSourcePiece, ...], ...] | None = None,
     ) -> None:
         self.rows = rows
         self.columns = columns
         self.order = order
-        records = rows or columns
+        records: tuple[DistributedColumn, ...] = rows or columns
         dimension = int(records[0].coordinate.size) if records else 2
+        self.admissibility = admissibility
         self.pair_admissible = pair_admissible
         self.source_action = source_action or SourceActionEvaluator(
             dimension,
@@ -132,7 +153,7 @@ class PairEntryEvaluator:
         row_record = self.rows[key[0]]
         support = self.columns[key[1]].support
         if self.source_action.mode == "endpoint" or (
-            self.source_action.mode == "hybrid" and not self.pair_admissible
+            self.source_action.mode == "hybrid" and self.pair_admissible is False
         ):
             actions = self.source_action.boundary_action_many(
                 support,
@@ -146,12 +167,21 @@ class PairEntryEvaluator:
                 endpoint_pieces = []
                 quadrature_sources = []
                 for source in self.prepared_supports[key[1]]:
+                    admissible = (
+                        self.pair_admissible
+                        if self.pair_admissible is not None
+                        else _admissible_cells(
+                            target.geometry,
+                            source.piece.geometry,
+                            self.admissibility,
+                        )
+                    )
                     coincident = np.array_equal(
                         target.geometry.vertices,
                         source.piece.geometry.vertices,
                     )
                     if self.source_action.uses_quadrature(
-                        admissible=self.pair_admissible,
+                        admissible=admissible,
                         coincident=coincident,
                     ):
                         quadrature_sources.append(source)
@@ -189,7 +219,7 @@ class PairEntryEvaluator:
 
 
 def _cluster(
-    records: tuple[DistributedDof, ...],
+    records: tuple[DistributedColumn, ...],
     leaf_size: int,
 ) -> Cluster:
     coordinates = np.asarray([record.coordinate for record in records])
@@ -207,10 +237,15 @@ def _cluster(
 def distribute_dofs(
     comm: Any,
     ownership_ranges: tuple[tuple[int, int], ...],
-    contributions: list[tuple[int, np.ndarray, SimplexPiece]],
+    contributions: list[tuple[int, np.ndarray, SimplexPiece, tuple[int, ...]]],
     quadrature: SimplexQuadrature,
 ) -> tuple[DistributedDof, ...]:
-    """Send every cell-basis piece to its PETSc DOF owner."""
+    """Send every cell-basis piece to its PETSc DOF owner.
+
+    Each contribution is ``(global DOF, coordinate, piece, exterior facets)``
+    where the last entry lists the piece's cell facets on the domain boundary
+    for the target rule.
+    """
 
     def owner(index: int) -> int:
         for rank, (start, end) in enumerate(ownership_ranges):
@@ -218,33 +253,38 @@ def distribute_dofs(
                 return rank
         raise ValueError(f"global DOF {index} has no owner")
 
-    outbound: list[list[tuple[int, np.ndarray, SimplexPiece]]] = [
+    outbound: list[list[tuple[int, np.ndarray, SimplexPiece, tuple[int, ...]]]] = [
         [] for _ in ownership_ranges
     ]
-    for index, coordinate, piece in contributions:
-        outbound[owner(index)].append((index, coordinate, piece))
+    for index, coordinate, piece, facets in contributions:
+        outbound[owner(index)].append((index, coordinate, piece, facets))
     inbound = comm.alltoall(outbound)
-    grouped: dict[int, tuple[np.ndarray, list[SimplexPiece]]] = {}
+    grouped: dict[
+        int,
+        tuple[np.ndarray, list[tuple[SimplexPiece, tuple[int, ...]]]],
+    ] = {}
     for rank_values in inbound:
-        for index, coordinate, piece in rank_values:
+        for index, coordinate, piece, facets in rank_values:
             if index not in grouped:
                 grouped[index] = (np.asarray(coordinate).copy(), [])
-            grouped[index][1].append(piece)
+            grouped[index][1].append((piece, facets))
     start, end = ownership_ranges[comm.rank]
     if set(grouped) != set(range(start, end)):
         raise RuntimeError("distributed Riesz support does not match PETSc ownership")
     records = []
     for index in range(start, end):
-        coordinate, pieces = grouped[index]
+        coordinate, piece_records = grouped[index]
+        pieces = [piece for piece, _ in piece_records]
         point_parts = []
         weight_parts = []
         row_parts = []
         dimension = int(coordinate.size)
         support_lower = np.full(dimension, np.inf)
         support_upper = np.full(dimension, -np.inf)
-        for piece in pieces:
-            points = quadrature.barycentric @ piece.geometry.vertices
-            weights = piece.geometry.reference_jacobian * quadrature.weights
+        for piece, facets in piece_records:
+            rule = quadrature.for_cell(facets)
+            points = rule.barycentric @ piece.geometry.vertices
+            weights = piece.geometry.reference_jacobian * rule.weights
             point_parts.append(points)
             row_weights = weights * np.fromiter(
                 (piece.polynomial(point) for point in points),
@@ -263,14 +303,14 @@ def distribute_dofs(
             )
         records.append(
             DistributedDof(
-                global_index=index,
                 coordinate=coordinate,
                 support=tuple(pieces),
+                support_lower=support_lower,
+                support_upper=support_upper,
+                global_index=index,
                 row_points=np.concatenate(point_parts),
                 row_weights=np.concatenate(weight_parts),
                 row_parts=tuple(row_parts),
-                support_lower=support_lower,
-                support_upper=support_upper,
             )
         )
     return tuple(records)
@@ -347,6 +387,7 @@ class DistributedHierarchicalRieszBackend:
         self.build_seconds = 0.0
         self.apply_seconds = 0.0
         self.apply_count = 0
+        self.transpose_count = 0
         self._dense_blocks: tuple[TargetDenseBlock, ...] = ()
         self._low_rank_blocks: tuple[TargetLowRankBlock, ...] = ()
         self._response_layouts: tuple[ResponseLayout, ...] = ()
@@ -378,9 +419,12 @@ class DistributedHierarchicalRieszBackend:
         projection_factors: list[list[np.ndarray]] = [[] for _ in range(self.comm.size)]
         near_columns: list[list[np.ndarray]] = [[] for _ in range(self.comm.size)]
 
+        # Only the column view travels: the owner's target quadrature points,
+        # weights and per-cell parts stay home, which is most of each record.
+        local_columns = tuple(dof.column() for dof in self.local_dofs)
         for source_rank in range(self.comm.size):
             source_dofs = self.comm.bcast(
-                self.local_dofs if self.comm.rank == source_rank else None,
+                local_columns if self.comm.rank == source_rank else None,
                 root=source_rank,
             )
             if row_root is None or not source_dofs:
@@ -403,7 +447,8 @@ class DistributedHierarchicalRieszBackend:
                 self.local_dofs,
                 source_dofs,
                 self.order,
-                pair_admissible=True,
+                admissibility=self.admissibility,
+                pair_admissible=None,
                 source_action=source_action,
                 prepared_supports=near_evaluator.prepared_supports,
             )
@@ -659,6 +704,72 @@ class DistributedHierarchicalRieszBackend:
         self.apply_seconds += perf_counter() - started
         return result
 
+    def apply_transpose_local(self, weights: np.ndarray) -> np.ndarray:
+        """Apply the exact transpose to the locally owned coefficient segment.
+
+        This runs the forward exchange backwards: each rank transposes its
+        stored blocks against its owned rows into a buffer laid out exactly
+        like the responses it receives in :meth:`apply_local`, sends those
+        back to the source ranks, which then scatter the near entries and
+        expand the projected low-rank parts onto their own columns.
+        """
+        started = perf_counter()
+        values = np.asarray(weights, dtype=np.float64)
+        if values.shape != (len(self.local_dofs),):
+            raise ValueError(f"local weights must have shape ({len(self.local_dofs)},)")
+        send_buffer = np.zeros(int(np.sum(self._receive_counts)))
+        for dense_block in self._dense_blocks:
+            source_start = int(self._receive_displacements[dense_block.source_rank])
+            near = send_buffer[
+                source_start : source_start
+                + self._response_layouts[dense_block.source_rank].near_size
+            ]
+            # Positions are distinct within one block, so no add.at needed.
+            near[dense_block.near_positions] += (
+                dense_block.values.T @ values[dense_block.rows]
+            )
+        for low_rank_block in self._low_rank_blocks:
+            start = (
+                int(self._receive_displacements[low_rank_block.source_rank])
+                + low_rank_block.response_offset
+            )
+            rank = low_rank_block.left.shape[1]
+            send_buffer[start : start + rank] += (
+                low_rank_block.left.T @ values[low_rank_block.rows]
+            )
+        receive_buffer = np.empty(int(np.sum(self._send_counts)))
+        self.comm.Alltoallv(
+            [
+                send_buffer,
+                self._receive_counts,
+                self._receive_displacements,
+                MPI.DOUBLE,
+            ],
+            [
+                receive_buffer,
+                self._send_counts,
+                self._send_displacements,
+                MPI.DOUBLE,
+            ],
+        )
+        result = np.zeros_like(values)
+        for target_rank, request in enumerate(self._incoming_requests):
+            offset = int(self._send_displacements[target_rank])
+            near_size = request.near_columns.size
+            result[request.near_columns] += receive_buffer[offset : offset + near_size]
+            offset += near_size
+            for columns, factor in zip(
+                request.projection_columns,
+                request.projection_factors,
+                strict=True,
+            ):
+                rank = factor.shape[1]
+                result[columns] += factor @ receive_buffer[offset : offset + rank]
+                offset += rank
+        self.transpose_count += 1
+        self.apply_seconds += perf_counter() - started
+        return result
+
     def diagnostics(self) -> dict[str, float | int | str]:
         return {
             "assembly": "hmatrix",
@@ -688,6 +799,7 @@ class DistributedHierarchicalRieszBackend:
             "entry_evaluations": self._entry_evaluations,
             "build_seconds": self.build_seconds,
             "applications": self.apply_count,
+            "transpose_applications": self.transpose_count,
             "apply_seconds": self.apply_seconds,
             "replicated_source_dofs": 0,
         }

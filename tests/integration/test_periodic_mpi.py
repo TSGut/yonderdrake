@@ -62,6 +62,19 @@ def distributed_periodic_check(expected_size: int) -> None:
     assert diagnostics["local_grid_map_values"] < space.dim()
     assert diagnostics["local_real_values"] < space.dim()
 
+    # The distributed adjoint reuses the symmetric FFT map directly.
+    test = fd.TestFunction(space)
+    covector = fd.assemble(fd.inner(u, test) * fd.dx)
+    jacobian = fd.derivative(operator, u, fd.TrialFunction(space))
+    adjoint = fd.assemble(fd.action(fd.adjoint(jacobian), covector))
+    adjoint_expected = fd.Cofunction(space.dual())
+    with covector.dat.vec_ro as source, adjoint_expected.dat.vec as target:
+        fd.assemble(jacobian).petscmat.multTranspose(source, target)
+    with adjoint.dat.vec_ro as actual, adjoint_expected.dat.vec_ro as reference:
+        difference = actual.copy()
+        difference.axpy(-1.0, reference)
+        assert difference.norm() < 2.0e-12
+
     box = fd.PeriodicBoxMesh(
         6,
         4,

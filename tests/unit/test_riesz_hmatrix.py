@@ -11,6 +11,7 @@ from yonderdrake.riesz.hmatrix import (
     LowRankBlock,
     _aca,
 )
+from yonderdrake.riesz.matfree import MatrixFreeRieszBackend
 from yonderdrake.riesz.outer_quadrature import (
     face_tetrahedron_quadrature,
     triangle_quadrature,
@@ -57,10 +58,11 @@ def separated_unit_squares(
 
 
 def relative_error(actual: np.ndarray, expected: np.ndarray) -> float:
-    return float(
-        np.linalg.norm(actual - expected)
-        / max(np.linalg.norm(expected), np.finfo(np.float64).tiny)
-    )
+    # A vanishing reference would make every compression test pass; the
+    # dense actions below are O(1) for O(1) coefficients.
+    scale = float(np.linalg.norm(expected))
+    assert scale > 1.0e-3
+    return float(np.linalg.norm(actual - expected) / scale)
 
 
 def quadratic_mesh(
@@ -151,6 +153,12 @@ def test_hmatrix_matches_dense_across_fractional_orders(order: float) -> None:
     assert all(block.rank >= 0 for block in blocks if isinstance(block, LowRankBlock))
     with pytest.raises(ValueError, match="coefficients must have shape"):
         hierarchical.apply(coefficients[:-1])
+    np.testing.assert_allclose(
+        hierarchical.apply_owned(coefficients, range(len(cells))),
+        hierarchical.apply(coefficients),
+    )
+    with pytest.raises(NotImplementedError, match="serial full applies"):
+        hierarchical.apply_owned(coefficients, range(len(cells) - 1))
 
 
 @pytest.mark.unit
@@ -223,6 +231,78 @@ def test_hmatrix_hybrid_routes_near_and_far_blocks() -> None:
 
 
 @pytest.mark.verification
+def test_hmatrix_far_blocks_keep_per_cell_source_routing() -> None:
+    # Small leaves make cluster pairs admissible while their supports still
+    # contain nearly touching cells, which must not fall back to quadrature.
+    coordinates, cells = structured_unit_square(6)
+    mesh = RieszMeshData.build(coordinates, cells)
+    quadrature = triangle_quadrature(4)
+    coefficients = np.random.default_rng(5).standard_normal(mesh.dimension)
+    reference = DenseRieszBackend(
+        mesh,
+        0.4,
+        quadrature,
+        source_evaluation="endpoint",
+    ).apply(coefficients)
+    for leaf_size in (1, 4):
+        backend = HierarchicalRieszBackend(
+            mesh,
+            0.4,
+            quadrature,
+            source_evaluation="hybrid",
+            source_quadrature_degree=6,
+            compression_tolerance=1.0e-9,
+            leaf_size=leaf_size,
+        )
+        assert backend.diagnostics()["admissible_blocks"] > 0
+        assert relative_error(backend.apply(coefficients), reference) < 1.0e-8
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("source_evaluation", ["endpoint", "hybrid"])
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_backend_transposes_match_their_forward_actions(
+    dimension: int,
+    source_evaluation: str,
+) -> None:
+    if dimension == 2:
+        coordinates, cells = structured_unit_square(3)
+        quadrature = triangle_quadrature(4)
+    else:
+        coordinates, cells = separated_tetrahedra()
+        quadrature = face_tetrahedron_quadrature(
+            1,
+            0.4,
+            zero_trace=False,
+        )
+    mesh = RieszMeshData.build(coordinates, cells)
+    rng = np.random.default_rng(11)
+    coefficients = rng.standard_normal(mesh.dimension)
+    weights = rng.standard_normal(mesh.dimension)
+    options = {
+        "source_evaluation": source_evaluation,
+        "source_quadrature_degree": 6,
+    }
+    backends = (
+        DenseRieszBackend(mesh, 0.4, quadrature, **options),
+        MatrixFreeRieszBackend(mesh, 0.4, quadrature, **options),
+        HierarchicalRieszBackend(
+            mesh,
+            0.4,
+            quadrature,
+            compression_tolerance=1.0e-12,
+            leaf_size=2,
+            **options,
+        ),
+    )
+    for backend in backends:
+        forward = float(backend.apply(coefficients) @ weights)
+        transposed = float(coefficients @ backend.apply_transpose(weights))
+        assert transposed == pytest.approx(forward, rel=1.0e-12)
+        assert backend.diagnostics()["transpose_applications"] == 1
+
+
+@pytest.mark.verification
 @pytest.mark.parametrize("degree", [1, 2])
 def test_tetrahedral_hmatrix_matches_dense(degree: int) -> None:
     coordinates, cells = separated_tetrahedra()
@@ -245,7 +325,6 @@ def test_tetrahedral_hmatrix_matches_dense(degree: int) -> None:
         1,
         0.3,
         zero_trace=False,
-        field_degree=degree,
     )
     coefficients = np.random.default_rng(27).standard_normal(mesh.dimension)
     reference = DenseRieszBackend(mesh, 0.3, quadrature).apply(coefficients)
@@ -288,28 +367,25 @@ def test_compression_error_falls_below_outer_quadrature_error() -> None:
 
 
 @pytest.mark.verification
-def test_stricter_admissibility_is_stable_toward_dense() -> None:
-    coordinates, cells = structured_unit_square(4)
+def test_admissibility_parameter_changes_the_block_partition() -> None:
+    # A stricter eta rejects the large cluster pairs and descends to more,
+    # smaller admissible blocks (102 against 54 here); every partition must
+    # still match dense within the ACA tolerance.
+    coordinates, cells = structured_unit_square(6)
     mesh = RieszMeshData.build(coordinates, cells)
     quadrature = triangle_quadrature(3)
     coefficients = np.random.default_rng(24).standard_normal(coordinates.shape[0])
     reference = DenseRieszBackend(mesh, 0.65, quadrature).apply(coefficients)
-    errors = []
-    for eta in (2.0, 1.0, 0.5):
+    admissible_blocks = []
+    for eta in (0.5, 1.0):
         backend = HierarchicalRieszBackend(
             mesh,
             0.65,
             quadrature,
-            compression_tolerance=1.0e-1,
+            compression_tolerance=1.0e-6,
             admissibility=eta,
             leaf_size=4,
         )
-        errors.append(relative_error(backend.apply(coefficients), reference))
-    assert errors[1] <= 1.05 * errors[0] + 1.0e-13
-    assert errors[2] <= 1.05 * errors[1] + 1.0e-13
-    np.testing.assert_allclose(
-        backend.apply_owned(coefficients, range(len(cells))),
-        backend.apply(coefficients),
-    )
-    with pytest.raises(NotImplementedError, match="serial full applies"):
-        backend.apply_owned(coefficients, range(len(cells) - 1))
+        assert relative_error(backend.apply(coefficients), reference) < 5.0e-6
+        admissible_blocks.append(backend.diagnostics()["admissible_blocks"])
+    assert admissible_blocks[0] > admissible_blocks[1] > 0

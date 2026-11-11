@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from math import ceil, isfinite
 
 import numpy as np
@@ -27,6 +28,52 @@ class SimplexQuadrature:
     @property
     def dimension(self) -> int:
         return int(self.barycentric.shape[1] - 1)
+
+    def for_cell(self, exterior_facets: tuple[int, ...]) -> SimplexQuadrature:
+        """Return the rule for a cell whose listed local facets are exterior."""
+        return self
+
+
+@dataclass(frozen=True)
+class FacetFittedQuadrature(SimplexQuadrature):
+    """A sector rule refitted per cell to the facets on the domain boundary.
+
+    The fields of the base class describe the interior-cell rule. ``factory``
+    builds the rule for one sorted tuple of exterior local facet indices and
+    its results are cached, so a mesh needs at most one rule per pattern.
+    """
+
+    factory: Callable[[tuple[int, ...]], SimplexQuadrature] | None = None
+    cache: dict[tuple[int, ...], SimplexQuadrature] = field(
+        default_factory=dict,
+        compare=False,
+        repr=False,
+    )
+
+    @classmethod
+    def build(
+        cls,
+        factory: Callable[[tuple[int, ...]], SimplexQuadrature],
+    ) -> FacetFittedQuadrature:
+        interior = factory(())
+        return cls(
+            degree=interior.degree,
+            barycentric=interior.barycentric,
+            weights=interior.weights,
+            rule=interior.rule,
+            singular_exponent=interior.singular_exponent,
+            factory=factory,
+        )
+
+    def for_cell(self, exterior_facets: tuple[int, ...]) -> SimplexQuadrature:
+        key = tuple(sorted({int(facet) for facet in exterior_facets}))
+        if not key or self.factory is None:
+            return self
+        rule = self.cache.get(key)
+        if rule is None:
+            rule = self.factory(key)
+            self.cache[key] = rule
+        return rule
 
 
 def triangle_quadrature(degree: int) -> SimplexQuadrature:
@@ -56,40 +103,72 @@ def triangle_quadrature(degree: int) -> SimplexQuadrature:
     )
 
 
-def edge_triangle_quadrature(
+def _sector_exponent(order: float, *, zero_trace: bool, exterior: bool) -> float:
+    """Return the distance exponent fitted on one facet sector.
+
+    Without a zero trace and below order one half the target integrand jumps
+    at the domain boundary and behaves like ``distance**(-2s)`` on the
+    exterior facets. Across every other facet the kinks of the piecewise
+    polynomial give ``distance**(1-2s)``, which is singular only above order
+    one half; below it the sector keeps a plain Gauss rule, because fitting
+    the positive cusp exponent measured worse on assembled operators.
+    """
+    if exterior and not zero_trace and order < 0.5:
+        return -2.0 * order
+    return min(0.0, 1.0 - 2.0 * order)
+
+
+def _check_target_rule_arguments(
     degree: int,
     order: float,
-    *,
-    zero_trace: bool,
-    field_degree: int,
-) -> SimplexQuadrature:
-    """Return an edge-fitted Duffy-Jacobi target rule."""
+    exterior_facets: tuple[int, ...],
+    facet_count: int,
+) -> float:
     if not isinstance(degree, int) or isinstance(degree, bool) or degree < 1:
         raise ValueError("quadrature_degree must be a positive integer")
     order = float(order)
     if not isfinite(order) or not 0.0 < order < 1.0:
         raise ValueError("order must satisfy 0 < order < 1")
-    if field_degree not in {1, 2}:
-        raise ValueError("field_degree must be 1 or 2")
+    if any(facet not in range(facet_count) for facet in exterior_facets):
+        raise ValueError(f"exterior_facets must index the {facet_count} facets")
+    return order
 
+
+def edge_triangle_quadrature(
+    degree: int,
+    order: float,
+    *,
+    zero_trace: bool,
+    exterior_facets: tuple[int, ...] = (),
+) -> SimplexQuadrature:
+    """Return an edge-fitted Duffy-Jacobi target rule.
+
+    The triangle is split into three centroid-to-edge sectors. Each sector
+    carries a Gauss-Jacobi rule in the distance to its edge, fitted to the
+    exponent that edge produces: ``exterior_facets`` lists the local indices
+    (opposite vertex) of the edges on the domain boundary. The weights are
+    exact for ``distance**exponent`` times a polynomial in every sector and
+    are not rescaled, so a plain-Gauss sector integrates polynomials exactly.
+    """
+    order = _check_target_rule_arguments(degree, order, exterior_facets, 3)
     count = max(1, ceil((degree + 2) / 2))
-    exponent = (
-        -2.0 * order if not zero_trace and order < 0.5 else min(0.0, 1.0 - 2.0 * order)
-    )
-    radial_nodes, radial_weights = roots_jacobi(
-        count,
-        1.0,
-        exponent,
-    )
-    radial_nodes = 0.5 * (radial_nodes + 1.0)
-    radial_weights = radial_weights / 2.0 ** (exponent + 2.0)
     tangent_nodes, tangent_weights = leggauss(count)
     tangent_nodes = 0.5 * (tangent_nodes + 1.0)
     tangent_weights = 0.5 * tangent_weights
 
     barycentric = []
     weights = []
+    exponents = []
     for opposite in range(3):
+        exponent = _sector_exponent(
+            order,
+            zero_trace=zero_trace,
+            exterior=opposite in exterior_facets,
+        )
+        exponents.append(exponent)
+        radial_nodes, radial_weights = roots_jacobi(count, 1.0, exponent)
+        radial_nodes = 0.5 * (radial_nodes + 1.0)
+        radial_weights = radial_weights / 2.0 ** (exponent + 2.0)
         left = (opposite + 1) % 3
         right = (opposite + 2) % 3
         for radial, radial_weight in zip(
@@ -112,15 +191,6 @@ def edge_triangle_quadrature(
 
     barycentric_array = np.asarray(barycentric, dtype=np.float64)
     weight_array = np.asarray(weights, dtype=np.float64)
-    weight_array *= 0.5 / np.sum(weight_array)
-    if field_degree == 2:
-        # Restore quadratic moments after removing the Jacobi weight.
-        quadratic = np.sum(barycentric_array**2, axis=1)
-        mean = np.sum(weight_array * quadratic) / 0.5
-        denominator = np.sum(weight_array * quadratic * (quadratic - mean))
-        correction = (0.25 - np.sum(weight_array * quadratic)) / denominator
-        weight_array *= 1.0 + correction * (quadratic - mean)
-
     barycentric_array.setflags(write=False)
     weight_array.setflags(write=False)
     return SimplexQuadrature(
@@ -128,7 +198,7 @@ def edge_triangle_quadrature(
         barycentric=barycentric_array,
         weights=weight_array,
         rule="boundary",
-        singular_exponent=exponent,
+        singular_exponent=min(exponents),
     )
 
 
@@ -176,28 +246,30 @@ def face_tetrahedron_quadrature(
     order: float,
     *,
     zero_trace: bool,
-    field_degree: int,
+    exterior_facets: tuple[int, ...] = (),
 ) -> SimplexQuadrature:
-    """Return a face-fitted Duffy-Jacobi tetrahedron target rule."""
-    if not isinstance(degree, int) or isinstance(degree, bool) or degree < 1:
-        raise ValueError("quadrature_degree must be a positive integer")
-    order = float(order)
-    if not isfinite(order) or not 0.0 < order < 1.0:
-        raise ValueError("order must satisfy 0 < order < 1")
-    if field_degree not in {1, 2}:
-        raise ValueError("field_degree must be 1 or 2")
+    """Return a face-fitted Duffy-Jacobi tetrahedron target rule.
 
+    Four centroid-to-face sectors, each fitted to the exponent of its face as
+    in :func:`edge_triangle_quadrature`; ``exterior_facets`` lists the local
+    indices (opposite vertex) of the faces on the domain boundary.
+    """
+    order = _check_target_rule_arguments(degree, order, exterior_facets, 4)
     count = max(1, ceil((degree + 3) / 2))
-    exponent = (
-        -2.0 * order if not zero_trace and order < 0.5 else min(0.0, 1.0 - 2.0 * order)
-    )
-    radial_nodes, radial_weights = roots_jacobi(count, 2.0, exponent)
-    radial_nodes = 0.5 * (radial_nodes + 1.0)
-    radial_weights = radial_weights / 2.0 ** (exponent + 3.0)
     face_rule = triangle_quadrature(degree)
     barycentric = []
     output_weights = []
+    exponents = []
     for opposite in range(4):
+        exponent = _sector_exponent(
+            order,
+            zero_trace=zero_trace,
+            exterior=opposite in exterior_facets,
+        )
+        exponents.append(exponent)
+        radial_nodes, radial_weights = roots_jacobi(count, 2.0, exponent)
+        radial_nodes = 0.5 * (radial_nodes + 1.0)
+        radial_weights = radial_weights / 2.0 ** (exponent + 3.0)
         face_indices = [index for index in range(4) if index != opposite]
         for radial, radial_weight in zip(
             radial_nodes,
@@ -212,29 +284,14 @@ def face_tetrahedron_quadrature(
                 point = np.full(4, radial / 4.0)
                 point[face_indices] += (1.0 - radial) * face_point
                 barycentric.append(point)
+                # Each of the four centroid-to-face sub-tetrahedra has a
+                # quarter of the reference volume.
                 output_weights.append(
-                    radial_weight * face_weight * radial ** (-exponent)
+                    radial_weight * face_weight * radial ** (-exponent) / 4.0
                 )
 
     barycentric_array = np.asarray(barycentric, dtype=np.float64)
     weight_array = np.asarray(output_weights, dtype=np.float64)
-    reference_volume = 1.0 / 6.0
-    weight_array *= reference_volume / np.sum(weight_array)
-    if field_degree == 2:
-        features = [barycentric_array[:, index] for index in range(4)]
-        desired = [1.0 / 24.0] * 4
-        for left in range(4):
-            for right in range(left, 4):
-                features.append(
-                    barycentric_array[:, left] * barycentric_array[:, right]
-                )
-                desired.append(1.0 / 60.0 if left == right else 1.0 / 120.0)
-        moment_matrix = np.asarray(features, dtype=np.float64)
-        residual = np.asarray(desired) - moment_matrix @ weight_array
-        gram = (moment_matrix * weight_array[None, :]) @ moment_matrix.T
-        correction = np.linalg.lstsq(gram, residual, rcond=None)[0]
-        weight_array *= 1.0 + moment_matrix.T @ correction
-
     barycentric_array.setflags(write=False)
     weight_array.setflags(write=False)
     return SimplexQuadrature(
@@ -242,5 +299,5 @@ def face_tetrahedron_quadrature(
         barycentric=barycentric_array,
         weights=weight_array,
         rule="boundary",
-        singular_exponent=exponent,
+        singular_exponent=min(exponents),
     )
