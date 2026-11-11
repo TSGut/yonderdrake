@@ -76,8 +76,7 @@ def load_plot_csv(path: Path) -> PlotData:
                 vertex = int(row["index"])
                 frame_times[frame] = float(row["time"])
                 field_rows.setdefault(frame, {})[vertex] = {
-                    name: float(row[f"field:{name}"])
-                    for name in field_names
+                    name: float(row[f"field:{name}"]) for name in field_names
                 }
 
     vertex_indices = sorted(coordinates)
@@ -93,10 +92,7 @@ def load_plot_csv(path: Path) -> PlotData:
     fields = {
         name: np.asarray(
             [
-                [
-                    field_rows[frame][vertex][name]
-                    for vertex in range(vertex_count)
-                ]
+                [field_rows[frame][vertex][name] for vertex in range(vertex_count)]
                 for frame in frame_indices
             ],
             dtype=float,
@@ -138,10 +134,7 @@ def save_plot_csv(
     coordinates = np.asarray(coordinates)
     cells = np.asarray(cells)
     times_array = np.asarray(times, dtype=float)
-    field_arrays = {
-        name: np.asarray(values)
-        for name, values in fields.items()
-    }
+    field_arrays = {name: np.asarray(values) for name, values in fields.items()}
     if coordinates.ndim != 2 or coordinates.shape[1] not in (2, 3):
         raise ValueError("coordinates must have shape (n, 2) or (n, 3)")
     if cells.ndim != 2 or cells.shape[1] != 3:
@@ -150,8 +143,7 @@ def save_plot_csv(
     for name, values in field_arrays.items():
         if values.shape != expected_shape:
             raise ValueError(
-                f"field {name!r} has shape {values.shape}; "
-                f"expected {expected_shape}"
+                f"field {name!r} has shape {values.shape}; expected {expected_shape}"
             )
     if vertex_labels is not None:
         vertex_labels = np.asarray(vertex_labels)
@@ -330,9 +322,7 @@ def save_plot_csv(
                     )
         field_names = tuple(field_arrays)
         for frame, time_value in enumerate(times_array):
-            values_at_time = tuple(
-                field_arrays[name][frame] for name in field_names
-            )
+            values_at_time = tuple(field_arrays[name][frame] for name in field_names)
             writer.writerows(
                 (
                     "field",

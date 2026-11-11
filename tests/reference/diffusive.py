@@ -21,22 +21,14 @@ def gauss_jacobi(
         two_k = 2 * k + ab
         matrix[index, index] = (beta**2 - alpha**2) / (two_k * (two_k + 2))
         off_diagonal = (2 / two_k) * mp.sqrt(
-            k
-            * (k + alpha)
-            * (k + beta)
-            * (k + ab)
-            / ((two_k - 1) * (two_k + 1))
+            k * (k + alpha) * (k + beta) * (k + ab) / ((two_k - 1) * (two_k + 1))
         )
         matrix[index - 1, index] = off_diagonal
         matrix[index, index - 1] = off_diagonal
     eigenvalues, eigenvectors = mp.eigsy(matrix)
-    moment = 2 ** (ab + 1) * mp.gamma(alpha + 1) * mp.gamma(
-        beta + 1
-    ) / mp.gamma(ab + 2)
+    moment = 2 ** (ab + 1) * mp.gamma(alpha + 1) * mp.gamma(beta + 1) / mp.gamma(ab + 2)
     nodes = [eigenvalues[index] for index in range(num_nodes)]
-    weights = [
-        moment * eigenvectors[0, index] ** 2 for index in range(num_nodes)
-    ]
+    weights = [moment * eigenvectors[0, index] ** 2 for index in range(num_nodes)]
     return nodes, weights
 
 

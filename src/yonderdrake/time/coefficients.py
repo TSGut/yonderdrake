@@ -55,9 +55,7 @@ def psi(z: float | ArrayLike) -> float | FloatArray:
     result = np.empty_like(values)
     if np.any(small):
         x = values[small]
-        result[small] = 0.5 + x * (
-            -1.0 / 6.0 + x * (1.0 / 24.0 - x / 120.0)
-        )
+        result[small] = 0.5 + x * (-1.0 / 6.0 + x * (1.0 / 24.0 - x / 120.0))
     if np.any(~small):
         x = values[~small]
         result[~small] = (1.0 - np.asarray(phi1(x))) / x
@@ -131,10 +129,7 @@ def quadratic_recurrence_coefficients(
         curvature_scale = alpha / (2.0 - alpha)
         implicit = linear_weight * (1.0 + ratio * curvature_scale)
         previous_weight = (
-            -linear_weight
-            * (step_size / previous_step_size)
-            * ratio
-            * curvature_scale
+            -linear_weight * (step_size / previous_step_size) * ratio * curvature_scale
         )
     return decay, current, previous, implicit, previous_weight
 
@@ -160,10 +155,7 @@ def oscillator_coefficients(
     negative_frequency_sine = -frequencies * np.sin(phase)
     forcing_scale = 2.0 * cos(pi * alpha / 2.0) / pi
     position_forcing = (
-        0.5
-        * forcing_scale
-        * step_size
-        * np.square(np.sinc(phase / (2.0 * pi)))
+        0.5 * forcing_scale * step_size * np.square(np.sinc(phase / (2.0 * pi)))
     )
     velocity_forcing = forcing_scale * sinc
     implicit_weight = float(np.dot(spectrum.weights, position_forcing))
@@ -191,13 +183,9 @@ def validate_recurrence_interval(
     maximum = float(metadata["t_final"])
     tolerance = 64.0 * float(np.finfo(np.float64).eps)
     if step_size < minimum * (1.0 - tolerance):
-        raise ValueError(
-            "step_size is below the SumOfExponentials min_step"
-        )
+        raise ValueError("step_size is below the SumOfExponentials min_step")
     if final_time is not None and final_time > maximum * (1.0 + tolerance):
-        raise ValueError(
-            "integration exceeds the SumOfExponentials t_final"
-        )
+        raise ValueError("integration exceeds the SumOfExponentials t_final")
 
 
 # Golub-Welsch rather than scipy.special.roots_jacobi: scipy derives its weights

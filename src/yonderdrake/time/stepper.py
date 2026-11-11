@@ -129,11 +129,7 @@ class _ModalStepper(StepperLifecycle):
         )
         single_exponential = _SingleExponential()
         self._term_representations: tuple[Any, ...] = tuple(
-            (
-                single_exponential
-                if kind == "exponential_memory"
-                else representation
-            )
+            (single_exponential if kind == "exponential_memory" else representation)
             for kind in self._operator_kinds
         )
         self.parameters = self._read_parameters()
@@ -201,10 +197,7 @@ class _ModalStepper(StepperLifecycle):
                 tuple(
                     fd.Function(
                         self._space,
-                        name=(
-                            f"time_memory_term_{term:02d}_velocity_"
-                            f"{index:04d}"
-                        ),
+                        name=(f"time_memory_term_{term:02d}_velocity_{index:04d}"),
                     )
                     for index in range(spectrum.frequencies.size)
                 )
@@ -227,9 +220,7 @@ class _ModalStepper(StepperLifecycle):
         )
         for history_term in self._history_terms:
             history_term.assign(0.0)
-        self._implicit_weights = tuple(
-            fd.Constant(0.0) for _ in markers
-        )
+        self._implicit_weights = tuple(fd.Constant(0.0) for _ in markers)
         self._initial_trace_terms = tuple(
             fd.Function(
                 self._space,
@@ -506,10 +497,7 @@ class _ModalStepper(StepperLifecycle):
                         )
                     with velocity.dat.vec_ro as velocity_vector:
                         history_vector.axpy(
-                            float(
-                                weights[index]
-                                * sine_over_frequency[index]
-                            ),
+                            float(weights[index] * sine_over_frequency[index]),
                             velocity_vector,
                         )
         return coefficients_by_term
@@ -630,17 +618,13 @@ class _ModalStepper(StepperLifecycle):
                             coefficients_by_term,
                             strict=True,
                         ):
-                            decay, interpolation, previous_interpolation = (
-                                coefficients
-                            )
-                            for mode, decay_value, current_value, old_value in (
-                                zip(
-                                    modes,
-                                    decay,
-                                    interpolation,
-                                    previous_interpolation,
-                                    strict=True,
-                                )
+                            decay, interpolation, previous_interpolation = coefficients
+                            for mode, decay_value, current_value, old_value in zip(
+                                modes,
+                                decay,
+                                interpolation,
+                                previous_interpolation,
+                                strict=True,
                             ):
                                 with mode.dat.vec as mode_vector:
                                     mode_vector.scale(float(decay_value))
@@ -664,9 +648,7 @@ class _ModalStepper(StepperLifecycle):
     def history(self) -> tuple[Any, ...]:
         """Return defensive copies of the primary memory-mode fields."""
         return tuple(
-            mode.copy(deepcopy=True)
-            for modes in self._mode_groups
-            for mode in modes
+            mode.copy(deepcopy=True) for modes in self._mode_groups for mode in modes
         )
 
     @property
@@ -711,18 +693,10 @@ class _ModalStepper(StepperLifecycle):
             "num_modes": sum(len(modes) for modes in self._mode_groups),
             "num_time_memory_terms": len(self._markers),
             "num_fractional_terms": num_fractional_terms,
-            "num_exponential_memory_terms": (
-                len(self._markers) - num_fractional_terms
-            ),
-            "modes_per_term": tuple(
-                len(modes) for modes in self._mode_groups
-            ),
-            "fields_per_mode": (
-                2 if isinstance(self.formulation, Oscillator) else 1
-            ),
-            "physical_history_fields": (
-                2 if self._penultimate is not None else 1
-            ),
+            "num_exponential_memory_terms": (len(self._markers) - num_fractional_terms),
+            "modes_per_term": tuple(len(modes) for modes in self._mode_groups),
+            "fields_per_mode": (2 if isinstance(self.formulation, Oscillator) else 1),
+            "physical_history_fields": (2 if self._penultimate is not None else 1),
             "last_step_size": self._last_step_size,
         }
 
@@ -774,12 +748,14 @@ class _ModalStepper(StepperLifecycle):
                 else self.formulation.describe()
             ),
         )
-        payload.update({
-            "lower_limit": self._lower_limit,
-            "time": float(self.t),
-            "dt": float(self.dt),
-            "stats": self.solver_stats(),
-        })
+        payload.update(
+            {
+                "lower_limit": self._lower_limit,
+                "time": float(self.t),
+                "dt": float(self.dt),
+                "stats": self.solver_stats(),
+            }
+        )
         return payload
 
     def checkpoint_state(self) -> dict[str, Any]:
@@ -795,8 +771,7 @@ class _ModalStepper(StepperLifecycle):
         if self._penultimate is not None:
             payload["penultimate"] = self._penultimate.dat.data_ro.tolist()
         payload["mode_groups"] = [
-            [mode.dat.data_ro.tolist() for mode in modes]
-            for modes in self._mode_groups
+            [mode.dat.data_ro.tolist() for mode in modes] for modes in self._mode_groups
         ]
         if self._mode_velocity_groups:
             payload["mode_velocity_groups"] = [
@@ -863,9 +838,7 @@ class _ModalStepper(StepperLifecycle):
         if self._mode_velocity_groups:
             state["mode_velocity_groups"] = [
                 [
-                    loaded[
-                        f"velocity_{term:04d}_{index:04d}"
-                    ].dat.data_ro.tolist()
+                    loaded[f"velocity_{term:04d}_{index:04d}"].dat.data_ro.tolist()
                     for index in range(len(velocities))
                 ]
                 for term, velocities in enumerate(self._mode_velocity_groups)
@@ -939,10 +912,7 @@ class _ModalStepper(StepperLifecycle):
         ):
             raise ValueError("checkpoint physical field has the wrong local shape")
         mode_arrays = [
-            [
-                np.asarray(values, dtype=np.float64)
-                for values in group_values
-            ]
+            [np.asarray(values, dtype=np.float64) for values in group_values]
             for group_values in mode_groups
         ]
         velocity_mode_groups = state.get("mode_velocity_groups", [])
@@ -950,8 +920,7 @@ class _ModalStepper(StepperLifecycle):
             not isinstance(velocity_mode_groups, list)
             or len(velocity_mode_groups) != len(self._mode_velocity_groups)
             or any(
-                not isinstance(velocities, list)
-                for velocities in velocity_mode_groups
+                not isinstance(velocities, list) for velocities in velocity_mode_groups
             )
             or any(
                 len(values) != len(velocities)
@@ -964,10 +933,7 @@ class _ModalStepper(StepperLifecycle):
         ):
             raise ValueError("checkpoint mode count does not match the stepper")
         velocity_arrays = [
-            [
-                np.asarray(values, dtype=np.float64)
-                for values in group_values
-            ]
+            [np.asarray(values, dtype=np.float64) for values in group_values]
             for group_values in velocity_mode_groups
         ]
         if any(
@@ -980,18 +946,22 @@ class _ModalStepper(StepperLifecycle):
             for values in group_values
         ):
             raise ValueError("checkpoint mode field has the wrong local shape")
-        if not all(
-            np.all(np.isfinite(values))
-            for values in (physical, initial, previous, penultimate)
-            if values is not None
-        ) or any(
-            not np.all(np.isfinite(values))
-            for group_values in mode_arrays
-            for values in group_values
-        ) or any(
-            not np.all(np.isfinite(values))
-            for group_values in velocity_arrays
-            for values in group_values
+        if (
+            not all(
+                np.all(np.isfinite(values))
+                for values in (physical, initial, previous, penultimate)
+                if values is not None
+            )
+            or any(
+                not np.all(np.isfinite(values))
+                for group_values in mode_arrays
+                for values in group_values
+            )
+            or any(
+                not np.all(np.isfinite(values))
+                for group_values in velocity_arrays
+                for values in group_values
+            )
         ):
             raise ValueError("checkpoint fields must contain finite values")
         try:
@@ -1015,19 +985,20 @@ class _ModalStepper(StepperLifecycle):
                 last_step_size = float(last_step_size)
         except (TypeError, ValueError, OverflowError) as error:
             raise ValueError("checkpoint solver statistics are invalid") from error
-        if min(
-            solve_count,
-            failure_count,
-            nonlinear_iterations,
-            linear_iterations,
-        ) < 0:
+        if (
+            min(
+                solve_count,
+                failure_count,
+                nonlinear_iterations,
+                linear_iterations,
+            )
+            < 0
+        ):
             raise ValueError("checkpoint solver statistics must be nonnegative")
         if last_step_size is not None and (
             not isfinite(last_step_size) or last_step_size <= 0.0
         ):
-            raise ValueError(
-                "checkpoint last step size must be finite and positive"
-            )
+            raise ValueError("checkpoint last step size must be finite and positive")
 
         self.u.dat.data[:] = physical
         self._initial.dat.data[:] = initial
@@ -1258,13 +1229,11 @@ def _construct_time_stepper(
     )
     if has_exponential and not dispatch.permits_exponential:
         raise NotImplementedError(
-            f"{type(representation).__name__} cannot be combined with "
-            "ExponentialMemory"
+            f"{type(representation).__name__} cannot be combined with ExponentialMemory"
         )
     if has_fractional and representation is None:
         raise TypeError(
-            "a representation is required for Caputo and "
-            "Riemann-Liouville markers"
+            "a representation is required for Caputo and Riemann-Liouville markers"
         )
     if has_exponential and warn_initial_compatibility:
         warnings.warn(

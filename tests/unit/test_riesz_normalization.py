@@ -30,9 +30,7 @@ def test_normalization_matches_hard_coded_values(
     order: float,
     expected: float,
 ) -> None:
-    assert riesz_normalization(dimension, order) == pytest.approx(
-        expected, rel=4.0e-16
-    )
+    assert riesz_normalization(dimension, order) == pytest.approx(expected, rel=4.0e-16)
 
 
 @pytest.mark.unit
@@ -43,9 +41,7 @@ def test_normalization_matches_independent_closed_form(
     order: float,
 ) -> None:
     expected = float(reference_normalization(dimension, order))
-    assert riesz_normalization(dimension, order) == pytest.approx(
-        expected, rel=4.0e-16
-    )
+    assert riesz_normalization(dimension, order) == pytest.approx(expected, rel=4.0e-16)
     if dimension == 2:
         assert riesz_normalization_2d(order) == riesz_normalization(2, order)
 

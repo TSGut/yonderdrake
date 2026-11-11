@@ -32,10 +32,7 @@ t, dt = fd.Constant(0.0), fd.Constant(0.05)
 source = fd.Constant(0.0)
 decay_rate = 1.7
 
-F = (
-    fd.inner(ExponentialMemory(u, decay_rate), v)
-    - fd.inner(source, v)
-) * fd.dx
+F = (fd.inner(ExponentialMemory(u, decay_rate), v) - fd.inner(source, v)) * fd.dx
 stepper = TimeMemoryStepper(F, None, t, dt, u)
 
 for _ in range(20):

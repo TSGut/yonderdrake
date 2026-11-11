@@ -144,7 +144,12 @@ box:
 
 ```python
 mesh = fd.PeriodicRectangleMesh(
-    32, 24, 2*fd.pi, 2*fd.pi, quadrilateral=True, reorder=False,
+    32,
+    24,
+    2 * fd.pi,
+    2 * fd.pi,
+    quadrilateral=True,
+    reorder=False,
 )
 V = fd.FunctionSpace(mesh, "Q", 1)
 u = fd.Function(V)
@@ -155,8 +160,14 @@ The three-dimensional construction uses the same operator:
 
 ```python
 mesh = fd.PeriodicBoxMesh(
-    24, 20, 16, 2*fd.pi, 2*fd.pi, 2*fd.pi,
-    hexahedral=True, reorder=False,
+    24,
+    20,
+    16,
+    2 * fd.pi,
+    2 * fd.pi,
+    2 * fd.pi,
+    hexahedral=True,
+    reorder=False,
 )
 V = fd.FunctionSpace(mesh, "Q", 1)
 Lu = PeriodicFractionalLaplacian(fd.Function(V), 0.62)

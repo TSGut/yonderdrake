@@ -82,10 +82,7 @@ def make_constant_problem(
             ("trapezoidal", AuxiliaryODE(scheme="trapezoidal")),
         )
     ]
-    + [
-        pytest.param(method.values[0], None, id=method.id)
-        for method in DIRECT_METHODS
-    ],
+    + [pytest.param(method.values[0], None, id=method.id) for method in DIRECT_METHODS],
 )
 def test_constant_has_exact_riemann_liouville_derivative(
     representation,
@@ -100,8 +97,7 @@ def test_constant_has_exact_riemann_liouville_derivative(
     for index in range(1, 4):
         elapsed = index * float(dt)
         source.assign(
-            initial_value * elapsed ** (-alpha) / gamma(1.0 - alpha)
-            + initial_value
+            initial_value * elapsed ** (-alpha) / gamma(1.0 - alpha) + initial_value
         )
         stepper.advance()
         t.assign(t + dt)

@@ -30,9 +30,7 @@ def dense_reference(space, bc, u, order: float) -> np.ndarray:
         stiffness_interior,
         mass_interior,
     )
-    coefficients = (
-        eigenvectors.T @ mass_interior @ u.dat.data_ro[interior]
-    )
+    coefficients = eigenvectors.T @ mass_interior @ u.dat.data_ro[interior]
     result = np.zeros(space.dim())
     result[interior] = eigenvectors @ (eigenvalues**order * coefficients)
     return result
@@ -55,8 +53,7 @@ def test_spectral_action_matches_generalized_eigendecomposition(
         space = fd.FunctionSpace(mesh, "CG", 1)
         x, y = fd.SpatialCoordinate(mesh)
         u = fd.Function(space).interpolate(
-            fd.sin(fd.pi * x) * fd.sin(fd.pi * y)
-            + 0.3 * x * (1.0 - x) * y * (1.0 - y)
+            fd.sin(fd.pi * x) * fd.sin(fd.pi * y) + 0.3 * x * (1.0 - x) * y * (1.0 - y)
         )
     bc = fd.DirichletBC(space, 0.0, "on_boundary")
     order = 0.6
@@ -99,9 +96,7 @@ def test_spectral_symmetry_positivity_and_jacobian_action() -> None:
     space = fd.FunctionSpace(mesh, "CG", 1)
     x = fd.SpatialCoordinate(mesh)
     u = fd.Function(space).interpolate(x[0] * (1.0 - x[0]))
-    direction = fd.Function(space).interpolate(
-        x[0] * (1.0 - x[0]) * (1.0 + x[0])
-    )
+    direction = fd.Function(space).interpolate(x[0] * (1.0 - x[0]) * (1.0 + x[0]))
     bc = fd.DirichletBC(space, 0.0, "on_boundary")
     operator = SpectralFractionalLaplacian(
         u,
@@ -191,10 +186,7 @@ def test_spectral_validation_is_immediate() -> None:
     with pytest.raises(ValueError, match="complete exterior boundary"):
         SpectralFractionalLaplacian(u, 0.5, bcs=partial)
 
-    complete = [
-        fd.DirichletBC(space, 0.0, boundary)
-        for boundary in (1, 2, 3, 4)
-    ]
+    complete = [fd.DirichletBC(space, 0.0, boundary) for boundary in (1, 2, 3, 4)]
     SpectralFractionalLaplacian(u, 0.5, bcs=complete)
     SpectralFractionalLaplacian(u, 0.5)
     with pytest.raises(TypeError, match="solver parameters"):
@@ -262,9 +254,7 @@ def test_spectral_neumann_acts_componentwise_on_vector_fields() -> None:
     }
     components = (fd.cos(fd.pi * x) + 2.0, fd.cos(fd.pi * y) * x - 3.0)
 
-    vector_field = fd.Function(vector_space).interpolate(
-        fd.as_vector(components)
-    )
+    vector_field = fd.Function(vector_space).interpolate(fd.as_vector(components))
     vector_action = fd.assemble(
         SpectralFractionalLaplacian(vector_field, order, **options)
     )
@@ -314,12 +304,8 @@ def test_spectral_neumann_balanced_source_sink() -> None:
     space = fd.FunctionSpace(mesh, "CG", 1)
     x = fd.SpatialCoordinate(mesh)[0]
 
-    start = fd.Function(space).interpolate(
-        fd.exp(-((x - 0.15) / 0.06) ** 2)
-    )
-    goal = fd.Function(space).interpolate(
-        fd.exp(-((x - 0.85) / 0.06) ** 2)
-    )
+    start = fd.Function(space).interpolate(fd.exp(-(((x - 0.15) / 0.06) ** 2)))
+    goal = fd.Function(space).interpolate(fd.exp(-(((x - 0.85) / 0.06) ** 2)))
     start /= float(fd.assemble(start * fd.dx))
     goal /= float(fd.assemble(goal * fd.dx))
     forcing = fd.Function(space).assign(start - goal)
@@ -404,8 +390,7 @@ def test_spectral_cache_invalidation_and_order_immutability() -> None:
 
     manager = operator.operator_data["manager"]
     primal = fd.Function(space).interpolate(
-        fd.SpatialCoordinate(mesh)[0]
-        * (1.0 - fd.SpatialCoordinate(mesh)[0])
+        fd.SpatialCoordinate(mesh)[0] * (1.0 - fd.SpatialCoordinate(mesh)[0])
     )
     dual = manager.primal_to_dual(primal)
     recovered = manager.dual_to_primal(dual)

@@ -76,9 +76,7 @@ def test_talbot_contour_meets_target_on_every_level(
         assert spectrum.metadata["youngest_age"] == youngest
         assert spectrum.metadata["oldest_age"] == oldest
         resolvent = 1.0 / (1.0 - step_size * spectrum.rates)
-        exponents = np.unique(
-            np.round(np.geomspace(youngest, oldest, 24)).astype(int)
-        )
+        exponents = np.unique(np.round(np.geomspace(youngest, oldest, 24)).astype(int))
         for exponent in exponents:
             observed = float(
                 np.sum(spectrum.weights * np.power(resolvent, exponent)).real
@@ -253,9 +251,7 @@ def test_fast_cq_configuration_and_checkpoint_metadata() -> None:
     validate_checkpoint_representation(metadata, representation, 0.6)
     # A checkpoint written by an earlier contour must not restore silently.
     stale = {
-        key: value
-        for key, value in metadata.items()
-        if not key.startswith("contour_")
+        key: value for key, value in metadata.items() if not key.startswith("contour_")
     }
     with pytest.raises(ValueError, match="incomplete"):
         validate_checkpoint_representation(stale, representation, 0.6)

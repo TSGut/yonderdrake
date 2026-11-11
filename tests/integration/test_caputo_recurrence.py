@@ -92,8 +92,7 @@ def test_variable_step_matches_scalar_recurrence(interpolant: str) -> None:
     dt = fd.Constant(0.1)
     reaction = 0.8
     residual = (
-        fd.inner(CaputoDerivative(u, alpha), v)
-        + reaction * fd.inner(u, v)
+        fd.inner(CaputoDerivative(u, alpha), v) + reaction * fd.inner(u, v)
     ) * fd.dx
     stepper = TimeMemoryStepper(
         residual,
@@ -129,9 +128,7 @@ def test_variable_step_matches_scalar_recurrence(interpolant: str) -> None:
         history = np.dot(spectrum.weights * decay, scalar_modes) + (
             old_implicit * (scalar_u - scalar_penultimate)
         )
-        new_scalar_u = (implicit * scalar_u - history) / (
-            implicit + reaction
-        )
+        new_scalar_u = (implicit * scalar_u - history) / (implicit + reaction)
         scalar_modes = (
             decay * scalar_modes
             + interpolation * (new_scalar_u - scalar_u)
@@ -184,13 +181,11 @@ def test_sum_of_exponentials_agrees_with_full_history_relaxation() -> None:
         t_final=num_steps * step_size,
         min_step=step_size,
     )
-    compressed_u, compressed_time, compressed_dt, compressed = (
-        make_scalar_problem(
-            representation,
-            dt_value=step_size,
-            reaction=1.0,
-            formulation=Recurrence(interpolant="linear"),
-        )
+    compressed_u, compressed_time, compressed_dt, compressed = make_scalar_problem(
+        representation,
+        dt_value=step_size,
+        reaction=1.0,
+        formulation=Recurrence(interpolant="linear"),
     )
     history_u, history_time, history_dt, history = make_scalar_problem(
         FullHistory(),
@@ -223,10 +218,7 @@ def test_residual_time_is_evaluated_at_end_of_step() -> None:
     v = fd.TestFunction(space)
     t = fd.Constant(0.0)
     dt = fd.Constant(0.1)
-    residual = (
-        fd.inner(CaputoDerivative(u, alpha), v)
-        - fd.inner(t, v)
-    ) * fd.dx
+    residual = (fd.inner(CaputoDerivative(u, alpha), v) - fd.inner(t, v)) * fd.dx
     stepper = TimeMemoryStepper(
         residual,
         representation,
@@ -261,8 +253,7 @@ def test_vector_field_uses_one_recurrence_per_component() -> None:
     time = fd.Constant(0.0)
     dt = fd.Constant(step_size)
     residual = (
-        fd.inner(CaputoDerivative(u, alpha), test)
-        + reaction * fd.inner(u, test)
+        fd.inner(CaputoDerivative(u, alpha), test) + reaction * fd.inner(u, test)
     ) * fd.dx
     stepper = TimeMemoryStepper(
         residual,
@@ -364,9 +355,7 @@ def test_quadratic_checkpoint_file_restart_matches_uninterrupted(
         target.advance()
         source_time.assign(source_time + source_dt)
         target_time.assign(target_time + target_dt)
-    np.testing.assert_allclose(
-        target_u.dat.data_ro, source_u.dat.data_ro, atol=2.0e-11
-    )
+    np.testing.assert_allclose(target_u.dat.data_ro, source_u.dat.data_ro, atol=2.0e-11)
 
 
 @pytest.mark.verification
@@ -382,9 +371,7 @@ def test_checkpoint_rejects_incompatible_spectrum_before_mutation() -> None:
         other.restore_checkpoint(checkpoint)
     assert fd.norm(other_u - committed) == 0.0
 
-    scaled_u, _, _, scaled = make_scalar_problem(
-        BirkSong(12, rate_scale=2.0)
-    )
+    scaled_u, _, _, scaled = make_scalar_problem(BirkSong(12, rate_scale=2.0))
     scaled_committed = scaled_u.copy(deepcopy=True)
     with pytest.raises(ValueError, match="representation"):
         scaled.restore_checkpoint(checkpoint)
@@ -422,8 +409,7 @@ def test_failed_solve_does_not_commit_state() -> None:
     t = fd.Constant(0.0)
     dt = fd.Constant(0.1)
     residual = (
-        fd.inner(CaputoDerivative(u, 0.5), v)
-        + fd.inner(u**3 - 10.0, v)
+        fd.inner(CaputoDerivative(u, 0.5), v) + fd.inner(u**3 - 10.0, v)
     ) * fd.dx
     stepper = TimeMemoryStepper(
         residual,
@@ -456,9 +442,7 @@ def test_nonlinear_residual_and_strong_dirichlet_condition() -> None:
     t = fd.Constant(0.0)
     dt = fd.Constant(0.1)
     residual = (
-        fd.inner(CaputoDerivative(u, 0.5), v)
-        + fd.inner(u**3, v)
-        - fd.inner(1.0, v)
+        fd.inner(CaputoDerivative(u, 0.5), v) + fd.inner(u**3, v) - fd.inner(1.0, v)
     ) * fd.dx
     bc = fd.DirichletBC(space, 1.0, "on_boundary")
     stepper = TimeMemoryStepper(
@@ -485,8 +469,7 @@ def test_marker_and_configuration_validation() -> None:
     with pytest.raises(ValueError, match="at least one"):
         TimeMemoryStepper(ordinary, BirkSong(4), t, dt, u)
     doubled = (
-        fd.inner(CaputoDerivative(u, 0.4), v)
-        + fd.inner(CaputoDerivative(u, 0.6), v)
+        fd.inner(CaputoDerivative(u, 0.4), v) + fd.inner(CaputoDerivative(u, 0.6), v)
     ) * fd.dx
     multi_term = TimeMemoryStepper(doubled, BirkSong(4), t, dt, u)
     assert multi_term.solver_stats()["num_fractional_terms"] == 2
@@ -543,9 +526,7 @@ def test_multiple_caputo_orders_share_one_physical_field() -> None:
         spectrum = representation.spectrum(alpha)
         arguments = spectrum.rates * step_size
         interpolation = -np.expm1(-arguments) / arguments
-        implicit_sum += coefficient * float(
-            np.dot(spectrum.weights, interpolation)
-        )
+        implicit_sum += coefficient * float(np.dot(spectrum.weights, interpolation))
     expected = initial_value * implicit_sum / (1.0 + implicit_sum)
 
     assert np.allclose(u.dat.data_ro, expected)
@@ -588,9 +569,7 @@ def power_solution_error(
     t = fd.Constant(0.0)
     dt = fd.Constant(step_size)
     source = fd.Constant(0.0)
-    residual = (
-        fd.inner(CaputoDerivative(u, alpha), v) - fd.inner(source, v)
-    ) * fd.dx
+    residual = (fd.inner(CaputoDerivative(u, alpha), v) - fd.inner(source, v)) * fd.dx
     stepper = TimeMemoryStepper(residual, BirkSong(num_modes), t, dt, u)
     coefficient = gamma(power + 1.0) / gamma(power + 1.0 - alpha)
     num_steps = round(1.0 / step_size)
@@ -618,8 +597,7 @@ def test_power_function_converges_in_modes_and_timestep() -> None:
 
 
 @pytest.mark.verification
-def test_quadratic_recurrence_has_order_three_minus_alpha_through_the_stepper(
-) -> None:
+def test_quadratic_recurrence_has_order_three_minus_alpha_through_the_stepper() -> None:
     # u = t^3 is not reproduced by the quadratic interpolant, so this is the
     # genuine 3 - alpha rate (2^2.45 = 5.46); measured 5.37 with 64 modes.
     coarse = power_solution_error(64, 0.05, power=3.0)
@@ -652,9 +630,7 @@ def relaxation_error(num_modes: int, step_size: float) -> float:
     v = fd.TestFunction(space)
     t = fd.Constant(0.0)
     dt = fd.Constant(step_size)
-    residual = (
-        fd.inner(CaputoDerivative(u, alpha), v) + fd.inner(u, v)
-    ) * fd.dx
+    residual = (fd.inner(CaputoDerivative(u, alpha), v) + fd.inner(u, v)) * fd.dx
     stepper = TimeMemoryStepper(residual, Diethelm2008(num_modes), t, dt, u)
     for _ in range(round(1.0 / step_size)):
         stepper.advance()

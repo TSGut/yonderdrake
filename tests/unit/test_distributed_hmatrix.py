@@ -68,9 +68,7 @@ def triangle_piece() -> SimplexPiece:
 
 def tetrahedron_piece() -> SimplexPiece:
     geometry = TetrahedronGeometry.from_vertices(
-        np.array(
-            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-        )
+        np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
     )
     return SimplexPiece(
         geometry,
@@ -104,9 +102,7 @@ def test_distribute_dofs_builds_three_dimensional_support() -> None:
     )
     assert records[0].coordinate.shape == (3,)
     assert records[0].support_lower.shape == (3,)
-    assert np.sum(records[0].row_weights) == pytest.approx(
-        piece.geometry.volume
-    )
+    assert np.sum(records[0].row_weights) == pytest.approx(piece.geometry.volume)
     validate_geometry(SerialComm(), [piece.geometry.vertices])
     with pytest.raises(ValueError, match="overlapping cell geometry"):
         validate_geometry(

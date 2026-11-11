@@ -22,9 +22,7 @@ def main() -> None:
     mesh = UnitSquareMesh(12, 12)
     space = FunctionSpace(mesh, "CG", 1)
     x, y = SpatialCoordinate(mesh)
-    u = Function(space, name="eigenfunction").interpolate(
-        sin(pi * x) * sin(pi * y)
-    )
+    u = Function(space, name="eigenfunction").interpolate(sin(pi * x) * sin(pi * y))
     bc = DirichletBC(space, 0.0, "on_boundary")
     order = 0.6
     operator = SpectralFractionalLaplacian(

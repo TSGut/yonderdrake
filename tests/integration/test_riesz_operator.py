@@ -494,9 +494,7 @@ def test_riesz_tetrahedral_interior_action_is_positive_on_a_refined_cube(
     np.testing.assert_allclose(result.dat.data_ro[bc.nodes], 0.0)
     coordinates = fd.Function(fd.VectorFunctionSpace(mesh, "CG", degree))
     coordinates.interpolate(fd.SpatialCoordinate(mesh))
-    centre = int(
-        np.argmin(np.linalg.norm(coordinates.dat.data_ro - 0.5, axis=1))
-    )
+    centre = int(np.argmin(np.linalg.norm(coordinates.dat.data_ro - 0.5, axis=1)))
     assert result.dat.data_ro[centre] > 0.0
 
 
@@ -585,9 +583,7 @@ def test_riesz_tetrahedral_galerkin_matrix_on_a_refined_cube() -> None:
     fd.assemble(coarse_operator)
     coarse_matrix = coarse_operator.operator_data["manager"].backend.assemble()
     fine_total = np.sum(matrix @ np.asarray(source.dat.data_ro))
-    reference_total = np.sum(
-        coarse_matrix @ np.asarray(coarse_source.dat.data_ro)
-    )
+    reference_total = np.sum(coarse_matrix @ np.asarray(coarse_source.dat.data_ro))
     assert fine_total > 0.0
     assert abs(fine_total - reference_total) < 6.0e-2 * abs(reference_total)
 
@@ -638,9 +634,7 @@ def _unit_disk_weak_action_error(
     mesh = fd.UnitDiskMesh(level)
     space = fd.FunctionSpace(mesh, "CG", degree)
     x, y = fd.SpatialCoordinate(mesh)
-    u = fd.Function(space).interpolate(
-        fd.max_value(1.0 - x * x - y * y, 0.0) ** order
-    )
+    u = fd.Function(space).interpolate(fd.max_value(1.0 - x * x - y * y, 0.0) ** order)
     bc = fd.DirichletBC(space, 0.0, "on_boundary")
     operator = RieszFractionalLaplacian(
         u,

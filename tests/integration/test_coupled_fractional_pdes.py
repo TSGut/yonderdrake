@@ -99,9 +99,7 @@ def unit_disk_riesz_error(refinement_level: int) -> float:
     coefficients = np.linalg.solve(matrix, right_hand_side.dat.data_ro)
     u.dat.data[:] = coefficients
     x, y = fd.SpatialCoordinate(mesh)
-    prefactor = 1.0 / (
-        2.0 ** (2.0 * order) * gamma(1.0 + order) ** 2
-    )
+    prefactor = 1.0 / (2.0 ** (2.0 * order) * gamma(1.0 + order) ** 2)
     exact = fd.Function(space).interpolate(
         prefactor * fd.max_value(1.0 - x * x - y * y, 0.0) ** order
     )

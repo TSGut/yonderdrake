@@ -675,9 +675,7 @@ def test_volume_boundary_and_array_sources_drive_the_model() -> None:
             materials=(_material(damping=0.0, density=density, wave_speed=speed),),
             dt=0.02,
             num_steps=4,
-            sources=(
-                CaputoWismerSource.volume(fd.Constant(1.0), np.full(5, 3.0)),
-            ),
+            sources=(CaputoWismerSource.volume(fd.Constant(1.0), np.full(5, 3.0)),),
         )
         final = uniform.propagate(fd.Function(space)).final_pressure
         np.testing.assert_allclose(

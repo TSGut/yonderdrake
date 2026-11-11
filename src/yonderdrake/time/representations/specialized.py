@@ -139,19 +139,15 @@ class SumOfExponentials:
         maximum_power_error = 0.0
         maximum_caputo_error = 0.0
         exact_power = np.power(dimensionless_times, -1.0 - alpha)
-        exact_caputo = (
-            np.power(dimensionless_times, -alpha) / gamma(1.0 - alpha)
-        )
+        exact_caputo = np.power(dimensionless_times, -alpha) / gamma(1.0 - alpha)
         for start in range(0, dimensionless_times.size, 256):
             times = dimensionless_times[start : start + 256]
             exponentials = np.exp(-np.outer(times, rates))
             power_error = np.abs(
-                exact_power[start : start + 256]
-                - exponentials @ power_weights
+                exact_power[start : start + 256] - exponentials @ power_weights
             )
             caputo_error = np.abs(
-                exact_caputo[start : start + 256]
-                - exponentials @ caputo_weights
+                exact_caputo[start : start + 256] - exponentials @ caputo_weights
             )
             maximum_power_error = max(
                 maximum_power_error,
@@ -168,12 +164,8 @@ class SumOfExponentials:
         order = _validate_alpha(alpha)
         beta = 1.0 + order
         time_ratio = self._min_step / self._t_final
-        dimensionless_power_target = (
-            self._target_error * self._t_final**beta
-        )
-        dimensionless_caputo_target = (
-            self._target_error * self._t_final**order
-        )
+        dimensionless_power_target = self._target_error * self._t_final**beta
+        dimensionless_caputo_target = self._target_error * self._t_final**order
         if (
             not np.isfinite(dimensionless_power_target)
             or not np.isfinite(dimensionless_caputo_target)
@@ -191,9 +183,8 @@ class SumOfExponentials:
         num_dyadic_intervals = 0
         truncation_rate = 1.0
         while True:
-            power_tail = (
-                time_ratio ** (-beta)
-                * float(gammaincc(beta, time_ratio * truncation_rate))
+            power_tail = time_ratio ** (-beta) * float(
+                gammaincc(beta, time_ratio * truncation_rate)
             )
             caputo_tail = (
                 time_ratio ** (-order)
@@ -213,14 +204,17 @@ class SumOfExponentials:
             truncation_rate *= 2.0
 
         sample_times = np.geomspace(time_ratio, 1.0, 2049)
-        accepted: tuple[
-            np.ndarray,
-            np.ndarray,
-            np.ndarray,
-            float,
-            float,
-            int,
-        ] | None = None
+        accepted: (
+            tuple[
+                np.ndarray,
+                np.ndarray,
+                np.ndarray,
+                float,
+                float,
+                int,
+            ]
+            | None
+        ) = None
         for quadrature_order in range(4, 65, 2):
             jacobi_nodes, jacobi_weights = gauss_jacobi(
                 quadrature_order,
@@ -230,13 +224,9 @@ class SumOfExponentials:
             low_rates = (jacobi_nodes + 1.0) / 2.0
             rate_groups = [low_rates]
             power_weight_groups = [
-                jacobi_weights
-                * low_rates
-                / (2.0**order * gamma(beta))
+                jacobi_weights * low_rates / (2.0**order * gamma(beta))
             ]
-            legendre_nodes, legendre_weights = roots_legendre(
-                quadrature_order
-            )
+            legendre_nodes, legendre_weights = roots_legendre(quadrature_order)
             for interval in range(num_dyadic_intervals):
                 left = 2.0**interval
                 right = 2.0 * left
@@ -251,9 +241,7 @@ class SumOfExponentials:
                     / gamma(beta)
                 )
             dimensionless_rates = np.concatenate(rate_groups)
-            dimensionless_power_weights = np.concatenate(
-                power_weight_groups
-            )
+            dimensionless_power_weights = np.concatenate(power_weight_groups)
             dimensionless_caputo_weights = (
                 order
                 * dimensionless_power_weights
@@ -366,11 +354,14 @@ def _laguerre_nodes_and_log_unweighted_weights(
             laguerre_alpha + 1.0,
             nodes,
         )
-        correction = eval_genlaguerre(
-            num_modes,
-            laguerre_alpha,
-            nodes,
-        ) / derivative
+        correction = (
+            eval_genlaguerre(
+                num_modes,
+                laguerre_alpha,
+                nodes,
+            )
+            / derivative
+        )
         if np.all(np.isfinite(correction)):
             nodes -= correction
     previous = np.ones(num_modes, dtype=np.float64)
@@ -407,11 +398,9 @@ def _laguerre_nodes_and_unweighted_weights(
     num_modes: int,
     laguerre_alpha: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    nodes, log_effective_weights = (
-        _laguerre_nodes_and_log_unweighted_weights(
-            num_modes,
-            laguerre_alpha,
-        )
+    nodes, log_effective_weights = _laguerre_nodes_and_log_unweighted_weights(
+        num_modes,
+        laguerre_alpha,
     )
     effective_weights = np.exp(log_effective_weights)
     effective_weights.setflags(write=False)
@@ -534,13 +523,9 @@ class Diethelm2022:
                 "'gauss-legendre', or 'gauss-laguerre'"
             )
         if quadrature == "simpson" and num_modes % 2 == 0:
-            raise ValueError(
-                "Simpson quadrature requires an odd num_modes"
-            )
+            raise ValueError("Simpson quadrature requires an odd num_modes")
         if quadrature == "gauss-laguerre" and num_modes % 2 != 0:
-            raise ValueError(
-                "Gauss-Laguerre quadrature requires an even num_modes"
-            )
+            raise ValueError("Gauss-Laguerre quadrature requires an even num_modes")
         self.num_modes = num_modes
         self._quadrature = quadrature
         self._target_error = _positive_finite(
@@ -565,8 +550,7 @@ class Diethelm2022:
         if quadrature == "gauss-laguerre":
             if self._truncation_radius is not None:
                 raise ValueError(
-                    "truncation_radius is not available for Gauss-Laguerre "
-                    "quadrature"
+                    "truncation_radius is not available for Gauss-Laguerre quadrature"
                 )
             if self._rate_scale != 1.0:
                 raise ValueError(
@@ -575,24 +559,18 @@ class Diethelm2022:
                 )
             if self._target_error != 1.0e-8:
                 raise ValueError(
-                    "target_error is not available for Gauss-Laguerre "
-                    "quadrature"
+                    "target_error is not available for Gauss-Laguerre quadrature"
                 )
             if self._decay_scale != 1.0:
                 raise ValueError(
-                    "decay_scale is not available for Gauss-Laguerre "
-                    "quadrature"
+                    "decay_scale is not available for Gauss-Laguerre quadrature"
                 )
 
     def _automatic_radius(self, alpha: float) -> float:
         slow_decay = min(alpha, 1.0 - alpha)
-        initial_radius = pi * sqrt(
-            (self.num_modes - 1) / (2.0 * slow_decay)
-        )
+        initial_radius = pi * sqrt((self.num_modes - 1) / (2.0 * slow_decay))
         if not isfinite(initial_radius):
-            raise ValueError(
-                "balanced truncation radius is nonfinite for this alpha"
-            )
+            raise ValueError("balanced truncation radius is nonfinite for this alpha")
         log_rate_scale = log(self._rate_scale)
         float64_radius = min(
             log_rate_scale - _MIN_LOG_RATE,
@@ -615,18 +593,14 @@ class Diethelm2022:
         if not result.success or not isfinite(float(result.x)):
             raise ValueError("could not determine a balanced truncation radius")
         balanced_radius = float(result.x)
-        if (
-            self._estimated_total_bound(alpha, balanced_radius)
-            > self._target_error
-        ):
+        if self._estimated_total_bound(alpha, balanced_radius) > self._target_error:
             return balanced_radius
         if self._estimated_total_bound(alpha, 1.0) <= self._target_error:
             return 1.0
         return float(
             brentq(
                 lambda radius: (
-                    self._estimated_total_bound(alpha, radius)
-                    - self._target_error
+                    self._estimated_total_bound(alpha, radius) - self._target_error
                 ),
                 1.0,
                 balanced_radius,
@@ -635,9 +609,7 @@ class Diethelm2022:
         )
 
     def _tail_bound(self, alpha: float, radius: float) -> float:
-        coefficient = (
-            self._decay_scale * abs(sin(pi * alpha)) / pi
-        )
+        coefficient = self._decay_scale * abs(sin(pi * alpha)) / pi
         return float(
             coefficient
             * (
@@ -657,46 +629,28 @@ class Diethelm2022:
             return float(trapezoidal_bound)
         # Composite Simpson is (4 T_h - T_{2h}) / 3. Bound both terms;
         # the embedded coarser trapezoid controls the asymptotic exponent.
-        coarse_trapezoidal_bound = np.exp(
-            -(pi * pi) / (2.0 * spacing)
-        )
-        return float(
-            (
-                4.0 * trapezoidal_bound
-                + coarse_trapezoidal_bound
-            )
-            / 3.0
-        )
+        coarse_trapezoidal_bound = np.exp(-(pi * pi) / (2.0 * spacing))
+        return float((4.0 * trapezoidal_bound + coarse_trapezoidal_bound) / 3.0)
 
     def _estimated_total_bound(self, alpha: float, radius: float) -> float:
-        return self._tail_bound(alpha, radius) + self._discretization_bound(
-            radius
-        )
+        return self._tail_bound(alpha, radius) + self._discretization_bound(radius)
 
     def _gauss_laguerre_spectrum(self, alpha: float) -> DiffusiveSpectrum:
         num_nodes = self.num_modes // 2
-        nodes, log_unweighted_weights = (
-            _laguerre_nodes_and_log_unweighted_weights(num_nodes)
+        nodes, log_unweighted_weights = _laguerre_nodes_and_log_unweighted_weights(
+            num_nodes
         )
         log_laguerre_weights = log_unweighted_weights - nodes
         coefficient = sin(pi * min(alpha, 1.0 - alpha)) / pi
 
         negative_log_rates = -nodes / alpha
         positive_log_rates = nodes / (1.0 - alpha)
-        negative_log_weights = (
-            log(coefficient / alpha) + log_laguerre_weights
-        )
+        negative_log_weights = log(coefficient / alpha) + log_laguerre_weights
         positive_log_weights = (
-            log(coefficient / (1.0 - alpha))
-            + log_laguerre_weights
-            + positive_log_rates
+            log(coefficient / (1.0 - alpha)) + log_laguerre_weights + positive_log_rates
         )
-        log_rates = np.concatenate(
-            (negative_log_rates[::-1], positive_log_rates)
-        )
-        log_weights = np.concatenate(
-            (negative_log_weights[::-1], positive_log_weights)
-        )
+        log_rates = np.concatenate((negative_log_rates[::-1], positive_log_rates))
+        log_weights = np.concatenate((negative_log_weights[::-1], positive_log_weights))
 
         unsafe = (
             np.any(log_rates < _MIN_LOG_RATE)
@@ -707,9 +661,7 @@ class Diethelm2022:
         # For a rapidly decaying positive-half mode, its limiting contribution
         # is proportional to weight/rate. Require that ratio to remain
         # representable as well as the two factors themselves.
-        positive_log_weight_rate_ratios = (
-            positive_log_weights - positive_log_rates
-        )
+        positive_log_weight_rate_ratios = positive_log_weights - positive_log_rates
         unsafe = unsafe or bool(
             np.any(positive_log_weight_rate_ratios < _MIN_LOG_RATE)
             or np.any(positive_log_weight_rate_ratios > _MAX_LOG_RATE)
@@ -744,9 +696,7 @@ class Diethelm2022:
                 "rate_scale": 1.0,
                 "quadrature": "Gauss-Laguerre",
                 "laguerre_node_count": num_nodes,
-                "quadrature_nodes": tuple(
-                    float(node) for node in quadrature_nodes
-                ),
+                "quadrature_nodes": tuple(float(node) for node in quadrature_nodes),
                 "ordering": "increasing_rate",
                 "target_error": None,
                 "decay_scale": None,
@@ -786,9 +736,7 @@ class Diethelm2022:
 
         nominal_spacing = 2.0 * radius / (self.num_modes - 1)
         if self._quadrature == "gauss-legendre":
-            reference_nodes, quadrature_factors = roots_legendre(
-                self.num_modes
-            )
+            reference_nodes, quadrature_factors = roots_legendre(self.num_modes)
             nodes = radius * reference_nodes
             quadrature_scale = radius
             quadrature_name = "Gauss-Legendre"
@@ -818,13 +766,10 @@ class Diethelm2022:
                 quadrature_name = "composite-simpson"
         estimated_tail_bound = self._tail_bound(order, radius)
         estimated_discretization_bound = self._discretization_bound(radius)
-        estimated_total_bound = (
-            estimated_tail_bound + estimated_discretization_bound
-        )
+        estimated_total_bound = estimated_tail_bound + estimated_discretization_bound
         target_achievable = bool(
             estimated_total_bound
-            <= self._target_error
-            * (1.0 + 64.0 * float(np.finfo(np.float64).eps))
+            <= self._target_error * (1.0 + 64.0 * float(np.finfo(np.float64).eps))
         )
         rates = np.exp(log_rate_scale + nodes)
         weights = (
@@ -848,23 +793,15 @@ class Diethelm2022:
                 "decay_scale": self._decay_scale,
                 "truncation_radius": radius,
                 "truncation_radius_source": (
-                    (
-                        "target_error"
-                        if target_achievable
-                        else "balanced_tail_and_grid"
-                    )
+                    ("target_error" if target_achievable else "balanced_tail_and_grid")
                     if self._truncation_radius is None
                     else "user"
                 ),
                 "estimated_tail_bound": estimated_tail_bound,
-                "estimated_discretization_bound": (
-                    estimated_discretization_bound
-                ),
+                "estimated_discretization_bound": (estimated_discretization_bound),
                 "estimated_total_bound": estimated_total_bound,
                 "target_achievable": (
-                    None
-                    if self._quadrature == "gauss-legendre"
-                    else target_achievable
+                    None if self._quadrature == "gauss-legendre" else target_achievable
                 ),
                 "discretization_error_model": (
                     "analytic_strip_radius_surrogate"

@@ -94,9 +94,7 @@ class _FastCQHistory:
         self._direct_weights[0] = 1.0
         for age in range(1, ages.size):
             self._direct_weights[age] = (
-                self._direct_weights[age - 1]
-                * (age - alpha)
-                / age
+                self._direct_weights[age - 1] * (age - alpha) / age
             )
 
     def append(self, increment: np.ndarray) -> None:
@@ -106,8 +104,7 @@ class _FastCQHistory:
         step = self.accepted_steps + 1
         if step > self.representation.max_steps:
             raise RuntimeError(
-                "FastObliviousCQ exceeded max_steps; "
-                "increase num_levels"
+                "FastObliviousCQ exceeded max_steps; increase num_levels"
             )
         self.recent.append((step, values.copy()))
         for level in self.levels:
@@ -145,9 +142,7 @@ class _FastCQHistory:
         for block in reversed(level.completed):
             if block.end == end:
                 return block
-        raise RuntimeError(
-            "fast-CQ dyadic block is unavailable; increase direct_steps"
-        )
+        raise RuntimeError("fast-CQ dyadic block is unavailable; increase direct_steps")
 
     def past_action(self, step: int, out: np.ndarray) -> None:
         if step != self.accepted_steps + 1:
@@ -167,8 +162,7 @@ class _FastCQHistory:
         if recent_values:
             coefficients = np.asarray(
                 [
-                    self.step_size ** (-self.alpha)
-                    * self._direct_weights[step - index]
+                    self.step_size ** (-self.alpha) * self._direct_weights[step - index]
                     for index in recent_indices
                 ],
                 dtype=np.float64,
@@ -183,9 +177,7 @@ class _FastCQHistory:
             size = min(aligned_size, age_size)
             level_index = size.bit_length() - 1
             if level_index >= len(self.levels):
-                raise RuntimeError(
-                    "FastObliviousCQ exceeded its dyadic levels"
-                )
+                raise RuntimeError("FastObliviousCQ exceeded its dyadic levels")
             level = self.levels[level_index]
             block = self._block(level, end)
             multiplier = level.weights * np.power(level.resolvent, age)
@@ -204,9 +196,9 @@ class _FastCQHistory:
 
     def field_storage(self) -> int:
         completed = sum(len(level.completed) for level in self.levels)
-        return len(self.recent) + 2 * (
-            len(self.levels) + completed
-        ) * (self.representation.nodes_per_level + 1)  # type: ignore[operator]
+        return len(self.recent) + 2 * (len(self.levels) + completed) * (
+            self.representation.nodes_per_level + 1  # type: ignore[operator]
+        )
 
     def state(self) -> dict[str, Any]:
         return {
@@ -309,8 +301,7 @@ class FastObliviousCQStepper(FullHistoryStepper):
             raise ValueError("t + dt must be finite and greater than t")
         if self._accepted_steps >= self.representation.max_steps:
             raise RuntimeError(
-                "FastObliviousCQ exceeded max_steps; "
-                "increase num_levels"
+                "FastObliviousCQ exceeded max_steps; increase num_levels"
             )
         if self._uniform_step_size is None:
             self._uniform_step_size = step_size
@@ -324,9 +315,7 @@ class FastObliviousCQStepper(FullHistoryStepper):
                 for alpha in self.alphas
             )
         elif not self._same_time(step_size, self._uniform_step_size):
-            raise ValueError(
-                "FastObliviousCQ requires a uniform time step"
-            )
+            raise ValueError("FastObliviousCQ requires a uniform time step")
         step = self._accepted_steps + 1
         for kind, alpha, history, history_term, implicit, initial_trace in zip(
             self._operator_kinds,
@@ -365,9 +354,8 @@ class FastObliviousCQStepper(FullHistoryStepper):
             self.u.assign(self._committed_u)
             self._failure_count += 1
             raise
-        increment = (
-            self.u.dat.data_ro.reshape(-1)
-            - self._previous.dat.data_ro.reshape(-1)
+        increment = self.u.dat.data_ro.reshape(-1) - self._previous.dat.data_ro.reshape(
+            -1
         )
         for history in self._fast_histories:
             history.append(increment)
@@ -508,10 +496,7 @@ class FastObliviousCQStepper(FullHistoryStepper):
                     )
                 for block_index, block in enumerate(level.completed):
                     for node in range(block.real.shape[0]):
-                        prefix = (
-                            f"t{term:04d}_l{level_index:04d}_"
-                            f"b{block_index:04d}"
-                        )
+                        prefix = f"t{term:04d}_l{level_index:04d}_b{block_index:04d}"
                         real_name = f"{prefix}_r_{node:04d}"
                         imag_name = f"{prefix}_i_{node:04d}"
                         fields[real_name] = self._field_from_values(
@@ -553,14 +538,9 @@ class FastObliviousCQStepper(FullHistoryStepper):
                             f"t{term:04d}_l{level_index:04d}_i_{node:04d}",
                         )
                     )
-                for block_index in range(
-                    len(level_layout.get("completed_ends", []))
-                ):
+                for block_index in range(len(level_layout.get("completed_ends", []))):
                     for node in range(nodes + 1):
-                        prefix = (
-                            f"t{term:04d}_l{level_index:04d}_"
-                            f"b{block_index:04d}"
-                        )
+                        prefix = f"t{term:04d}_l{level_index:04d}_b{block_index:04d}"
                         expected.extend(
                             (f"{prefix}_r_{node:04d}", f"{prefix}_i_{node:04d}")
                         )
@@ -578,9 +558,9 @@ class FastObliviousCQStepper(FullHistoryStepper):
             recent = [
                 {
                     "index": index,
-                    "values": loaded[
-                        f"t{term:04d}_recent_{recent_index:04d}"
-                    ].dat.data_ro.reshape(-1).tolist(),
+                    "values": loaded[f"t{term:04d}_recent_{recent_index:04d}"]
+                    .dat.data_ro.reshape(-1)
+                    .tolist(),
                 }
                 for recent_index, index in enumerate(layout["recent_indices"])
             ]
@@ -590,24 +570,20 @@ class FastObliviousCQStepper(FullHistoryStepper):
                 imaginary = []
                 for node in range(nodes + 1):
                     real.append(
-                        loaded[
-                            f"t{term:04d}_l{level_index:04d}_r_{node:04d}"
-                        ].dat.data_ro.reshape(-1).tolist()
+                        loaded[f"t{term:04d}_l{level_index:04d}_r_{node:04d}"]
+                        .dat.data_ro.reshape(-1)
+                        .tolist()
                     )
                     imaginary.append(
-                        loaded[
-                            f"t{term:04d}_l{level_index:04d}_i_{node:04d}"
-                        ].dat.data_ro.reshape(-1).tolist()
+                        loaded[f"t{term:04d}_l{level_index:04d}_i_{node:04d}"]
+                        .dat.data_ro.reshape(-1)
+                        .tolist()
                     )
                 completed = []
-                for block_index, end in enumerate(
-                    level_layout["completed_ends"]
-                ):
+                for block_index, end in enumerate(level_layout["completed_ends"]):
                     block_real = []
                     block_imaginary = []
-                    prefix = (
-                        f"t{term:04d}_l{level_index:04d}_b{block_index:04d}"
-                    )
+                    prefix = f"t{term:04d}_l{level_index:04d}_b{block_index:04d}"
                     for node in range(nodes + 1):
                         block_real.append(
                             loaded[f"{prefix}_r_{node:04d}"]
@@ -672,9 +648,7 @@ class FastObliviousCQStepper(FullHistoryStepper):
             stored_step_size = state["uniform_step_size"]
             # The step size is fixed by the first accepted step, so a
             # checkpoint taken before it stores no histories.
-            step_size = (
-                None if stored_step_size is None else float(stored_step_size)
-            )
+            step_size = None if stored_step_size is None else float(stored_step_size)
             history_states = list(state["histories"])
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("fast-CQ checkpoint metadata is invalid") from error
@@ -708,9 +682,7 @@ class FastObliviousCQStepper(FullHistoryStepper):
             ):
                 history.restore(history_state)
                 if history.accepted_steps != accepted_steps:
-                    raise ValueError(
-                        "fast-CQ checkpoint step count does not match"
-                    )
+                    raise ValueError("fast-CQ checkpoint step count does not match")
         try:
             stats = dict(state.get("stats") or {})
             solve_count = int(stats["solves"])
@@ -721,12 +693,16 @@ class FastObliviousCQStepper(FullHistoryStepper):
             raise ValueError(
                 "fast-CQ checkpoint solver statistics are invalid"
             ) from error
-        if solve_count != accepted_steps or min(
-            solve_count,
-            failure_count,
-            nonlinear_iterations,
-            linear_iterations,
-        ) < 0:
+        if (
+            solve_count != accepted_steps
+            or min(
+                solve_count,
+                failure_count,
+                nonlinear_iterations,
+                linear_iterations,
+            )
+            < 0
+        ):
             raise ValueError("fast-CQ checkpoint solver statistics are invalid")
         self.u.dat.data[:] = physical
         self._initial.dat.data[:] = initial

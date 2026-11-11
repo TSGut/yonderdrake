@@ -114,10 +114,7 @@ shows the field split. See
 Switch only the marker:
 
 ```python
-F = (
-    fd.inner(RiemannLiouvilleDerivative(u, alpha), v)
-    + fd.inner(u, v)
-) * fd.dx
+F = (fd.inner(RiemannLiouvilleDerivative(u, alpha), v) + fd.inner(u, v)) * fd.dx
 stepper = TimeMemoryStepper(F, BirkSong(48), t, dt, u)
 ```
 

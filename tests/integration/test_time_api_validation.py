@@ -66,9 +66,7 @@ def make_stepper(
     test = fd.TestFunction(space)
     time = fd.Constant(time_value)
     dt = fd.Constant(dt_value)
-    residual = (
-        fd.inner(CaputoDerivative(u, alpha), test) + fd.inner(u, test)
-    ) * fd.dx
+    residual = (fd.inner(CaputoDerivative(u, alpha), test) + fd.inner(u, test)) * fd.dx
     options = {}
     if formulation is not None:
         options["formulation"] = formulation
@@ -174,8 +172,7 @@ def test_auxiliary_requires_one_scalar_marker() -> None:
 
     trial = fd.TrialFunction(space)
     residual = (
-        fd.inner(CaputoDerivative(u, 0.5), test)
-        + fd.inner(trial, test)
+        fd.inner(CaputoDerivative(u, 0.5), test) + fd.inner(trial, test)
     ) * fd.dx
     with pytest.raises(ValueError, match="one test argument"):
         TimeMemoryStepper(
@@ -381,10 +378,13 @@ def test_riemann_liouville_time_must_exceed_lower_limit(formulation) -> None:
     u = fd.Function(space).assign(1.0)
     test = fd.TestFunction(space)
     time = fd.Constant(0.0)
-    residual = fd.inner(
-        RiemannLiouvilleDerivative(u, 0.5),
-        test,
-    ) * fd.dx
+    residual = (
+        fd.inner(
+            RiemannLiouvilleDerivative(u, 0.5),
+            test,
+        )
+        * fd.dx
+    )
     stepper = TimeMemoryStepper(
         residual,
         BirkSong(2),
@@ -478,9 +478,7 @@ def test_plain_number_time_is_rejected_before_restore_or_reset_mutates(
     space = fd.FunctionSpace(mesh, "CG", 1)
     u = fd.Function(space).assign(3.0)
     test = fd.TestFunction(space)
-    residual = (
-        fd.inner(CaputoDerivative(u, 0.5), test) + fd.inner(u, test)
-    ) * fd.dx
+    residual = (fd.inner(CaputoDerivative(u, 0.5), test) + fd.inner(u, test)) * fd.dx
     options = {} if formulation is None else {"formulation": formulation}
     stepper = TimeMemoryStepper(residual, representation, 0.0, 0.1, u, **options)
     stepper.advance()
@@ -576,8 +574,7 @@ def test_auxiliary_failed_solve_restores_physical_and_mode_state() -> None:
     u = fd.Function(space).assign(0.25)
     test = fd.TestFunction(space)
     residual = (
-        fd.inner(CaputoDerivative(u, 0.5), test)
-        + fd.inner(u**3 - 10.0, test)
+        fd.inner(CaputoDerivative(u, 0.5), test) + fd.inner(u**3 - 10.0, test)
     ) * fd.dx
     stepper = TimeMemoryStepper(
         residual,

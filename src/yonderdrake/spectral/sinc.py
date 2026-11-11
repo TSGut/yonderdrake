@@ -36,13 +36,8 @@ def positive_power_sinc(
     truncation_target = float(truncation_target)
     if not isfinite(order) or not 0.0 < order < 1.0:
         raise ValueError("order must satisfy 0 < order < 1")
-    if (
-        not isfinite(truncation_target)
-        or not 0.0 < truncation_target < 1.0
-    ):
-        raise ValueError(
-            "truncation_target must satisfy 0 < truncation_target < 1"
-        )
+    if not isfinite(truncation_target) or not 0.0 < truncation_target < 1.0:
+        raise ValueError("truncation_target must satisfy 0 < truncation_target < 1")
 
     requested_target = truncation_target
     meaningful_target = np.finfo(np.float64).eps
@@ -76,9 +71,7 @@ def positive_power_sinc(
     # Fold exp(-y) into positive weights to avoid overflow.
     weights = np.empty_like(log_shifts)
     negative = log_shifts <= 0.0
-    weights[negative] = (
-        prefactor * step * np.exp(order * log_shifts[negative])
-    )
+    weights[negative] = prefactor * step * np.exp(order * log_shifts[negative])
     weights[~negative] = (
         prefactor * step * np.exp((order - 1.0) * log_shifts[~negative])
     )

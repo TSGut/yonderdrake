@@ -67,9 +67,7 @@ def outside_triangle_oracle(
                 vertices[0][index] + u * first[index] + v * second[index]
                 for index in range(2)
             ]
-            value = constant + sum(
-                gradient[index] * y[index] for index in range(2)
-            )
+            value = constant + sum(gradient[index] * y[index] for index in range(2))
             value += mp.mpf("0.5") * sum(
                 y[row] * hessian[row][column] * y[column]
                 for row in range(2)
@@ -168,9 +166,7 @@ def inside_triangle_polar_oracle(
     )
     base = vertex_angles[0]
     cuts = vertex_angles + [base + 2.0 * np.pi]
-    normals = [
-        [mp.mpf(value) for value in row] for row in geometry.outward_normals
-    ]
+    normals = [[mp.mpf(value) for value in row] for row in geometry.outward_normals]
     vertices = [[mp.mpf(value) for value in row] for row in geometry.vertices]
     x_mp = [mp.mpf(value) for value in x]
     point_gradient = (
@@ -191,13 +187,10 @@ def inside_triangle_polar_oracle(
         direction = [mp.cos(theta), mp.sin(theta)]
         radii = []
         for vertex, normal in zip(vertices, normals, strict=True):
-            denominator = sum(
-                direction[index] * normal[index] for index in range(2)
-            )
+            denominator = sum(direction[index] * normal[index] for index in range(2))
             if denominator > 0:
                 numerator = -sum(
-                    (x_mp[index] - vertex[index]) * normal[index]
-                    for index in range(2)
+                    (x_mp[index] - vertex[index]) * normal[index] for index in range(2)
                 )
                 radii.append(numerator / denominator)
         radius = min(value for value in radii if value > 0)
@@ -207,22 +200,14 @@ def inside_triangle_polar_oracle(
         if abs(order - 0.5) < 1.0e-15:
             linear = -directional_gradient * mp.log(radius)
         else:
-            linear = (
-                -directional_gradient
-                * radius ** (1 - 2 * s)
-                / (1 - 2 * s)
-            )
+            linear = -directional_gradient * radius ** (1 - 2 * s) / (1 - 2 * s)
         exterior = value_at_point * radius ** (-2 * s) / (2 * s)
         directional_hessian = sum(
             direction[row] * hessian[row][column] * direction[column]
             for row in range(2)
             for column in range(2)
         )
-        quadratic = (
-            -directional_hessian
-            * radius ** (2 - 2 * s)
-            / (4 * (1 - s))
-        )
+        quadratic = -directional_hessian * radius ** (2 - 2 * s) / (4 * (1 - s))
         return linear + quadratic + exterior
 
     integral = mp.mpf("0")

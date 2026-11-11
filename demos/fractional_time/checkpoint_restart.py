@@ -27,9 +27,7 @@ def make_stepper(mesh, initial_value: float):
     test = TestFunction(space)
     time = Constant(0.0)
     dt = Constant(0.05)
-    residual = (
-        inner(CaputoDerivative(u, 0.6), test) + inner(u, test)
-    ) * dx
+    residual = (inner(CaputoDerivative(u, 0.6), test) + inner(u, test)) * dx
     stepper = TimeMemoryStepper(
         residual,
         BirkSong(12),

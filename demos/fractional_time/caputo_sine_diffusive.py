@@ -34,9 +34,7 @@ def main() -> None:
     dt = Constant(step_size)
     # The stepper evaluates the residual at t + dt, so the forcing uses t.
     forcing = time ** (1.0 - alpha) / gamma(2.0 - alpha)
-    residual = (
-        inner(CaputoDerivative(u, alpha), test) - inner(forcing, test)
-    ) * dx
+    residual = (inner(CaputoDerivative(u, alpha), test) - inner(forcing, test)) * dx
     stepper = TimeMemoryStepper(
         residual,
         representation,

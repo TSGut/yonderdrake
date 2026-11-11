@@ -69,9 +69,7 @@ def unit_square_symmetric_energy_matrix(
         ):
             values = np.zeros(dimension)
             point = barycentric @ geometry.vertices
-            values[cell] = [
-                polynomial(point) for polynomial in basis
-            ]
+            values[cell] = [polynomial(point) for polynomial in basis]
             points.append(point)
             weights.append(2.0 * geometry.area * reference_weight)
             basis_values.append(values)

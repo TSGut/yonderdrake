@@ -80,9 +80,7 @@ def source_parameters() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     generator = np.random.default_rng(SOURCE_SEED)
     angles = generator.uniform(0.0, 2.0 * np.pi, 3)
     radii = generator.uniform(1.11, 1.22, 3)
-    locations = radii[:, None] * np.column_stack(
-        (np.cos(angles), np.sin(angles))
-    )
+    locations = radii[:, None] * np.column_stack((np.cos(angles), np.sin(angles)))
     frequencies = generator.uniform(9.7, 12.1, 3)
     phases = generator.uniform(0.0, 2.0 * np.pi, 3)
     return locations, frequencies, phases
@@ -177,12 +175,8 @@ def main(scenario: str) -> None:
         + MATERIAL_ORDERS["brain"] * brain_mask
     )
     volume = float(fd.assemble(fd.Constant(1.0) * fd.dx(domain=mesh)))
-    average_speed_squared = float(
-        fd.assemble(layered_speed_squared * fd.dx) / volume
-    )
-    average_damping = float(
-        fd.assemble(layered_damping * fd.dx) / volume
-    )
+    average_speed_squared = float(fd.assemble(layered_speed_squared * fd.dx) / volume)
+    average_damping = float(fd.assemble(layered_damping * fd.dx) / volume)
     average_order = float(fd.assemble(layered_order * fd.dx) / volume)
     homogeneous_speed_squared = fd.Constant(average_speed_squared)
     homogeneous_damping = fd.Constant(average_damping)
@@ -194,9 +188,8 @@ def main(scenario: str) -> None:
     }
 
     pulse_radius_squared = (x + 0.34) ** 2 + (y - 0.08) ** 2
-    pulse_expression = (
-        1.30 * fd.exp(-72.0 * pulse_radius_squared)
-        - 0.52 * fd.exp(-18.0 * pulse_radius_squared)
+    pulse_expression = 1.30 * fd.exp(-72.0 * pulse_radius_squared) - 0.52 * fd.exp(
+        -18.0 * pulse_radius_squared
     )
     forcing_time = fd.Constant(0.0)
     source_expression = 0.0
@@ -215,7 +208,7 @@ def main(scenario: str) -> None:
         axial = inward_x * offset_x + inward_y * offset_y
         transverse = -inward_y * offset_x + inward_x * offset_y
         beam = (axial / 0.075) * fd.exp(
-            -(axial / 0.095) ** 2 - (transverse / 0.115) ** 2
+            -((axial / 0.095) ** 2) - (transverse / 0.115) ** 2
         )
         source_expression += (
             0.18
@@ -305,10 +298,7 @@ def main(scenario: str) -> None:
         )
 
     times = [0.0]
-    histories = {
-        key: [p1_snapshot(field)]
-        for key, field in fields.items()
-    }
+    histories = {key: [p1_snapshot(field)] for key, field in fields.items()}
     number_of_steps = round(args.final_time / args.dt)
     for index in range(1, number_of_steps + 1):
         next_time = index * args.dt
@@ -322,9 +312,7 @@ def main(scenario: str) -> None:
         time.assign(next_time)
         times.append(next_time)
 
-    history_arrays = {
-        key: np.asarray(values) for key, values in histories.items()
-    }
+    history_arrays = {key: np.asarray(values) for key, values in histories.items()}
     history_arrays["Absolute difference"] = np.abs(
         history_arrays["Layered tissues"] - history_arrays["Homogenized"]
     )
@@ -368,18 +356,15 @@ def main(scenario: str) -> None:
     )
     output_path = destination / output_name
     data_path = destination / output_name.replace(".gif", "-data.csv.gz")
-    coordinate_head_level = (
-        (coordinates[:, 0] / 0.98) ** 2
-        + ((coordinates[:, 1] + 0.02) / 1.06) ** 2
-    )
-    coordinate_skull_level = (
-        (coordinates[:, 0] / 0.88) ** 2
-        + ((coordinates[:, 1] + 0.01) / 0.96) ** 2
-    )
-    coordinate_brain_level = (
-        (coordinates[:, 0] / 0.73) ** 2
-        + ((coordinates[:, 1] - 0.01) / 0.82) ** 2
-    )
+    coordinate_head_level = (coordinates[:, 0] / 0.98) ** 2 + (
+        (coordinates[:, 1] + 0.02) / 1.06
+    ) ** 2
+    coordinate_skull_level = (coordinates[:, 0] / 0.88) ** 2 + (
+        (coordinates[:, 1] + 0.01) / 0.96
+    ) ** 2
+    coordinate_brain_level = (coordinates[:, 0] / 0.73) ** 2 + (
+        (coordinates[:, 1] - 0.01) / 0.82
+    ) ** 2
     vertex_labels = np.zeros(coordinates.shape[0], dtype=np.uint8)
     vertex_labels[coordinate_head_level <= 1.0] = 1
     vertex_labels[coordinate_skull_level <= 1.0] = 2
@@ -413,8 +398,7 @@ def main(scenario: str) -> None:
             "demo": "caputo-wismer-skullball",
             "scenario": scenario,
             "equation": (
-                "u_tt-div(c^2(x) grad u)-sum_m div("
-                "b_m chi_m(x) grad D_C^alpha_m u)=f"
+                "u_tt-div(c^2(x) grad u)-sum_m div(b_m chi_m(x) grad D_C^alpha_m u)=f"
             ),
             "boundary_condition": "c_b^2 partial_n u + c_b u_t = 0",
             "dt": args.dt,
@@ -651,9 +635,7 @@ def main(scenario: str) -> None:
         orientation="horizontal",
         label="absolute difference",
     )
-    difference_colorbar.set_ticks(
-        (0.0, 0.5 * difference_limit, difference_limit)
-    )
+    difference_colorbar.set_ticks((0.0, 0.5 * difference_limit, difference_limit))
     difference_formatter = ticker.ScalarFormatter(useMathText=True)
     difference_formatter.set_powerlimits((-3, 3))
     difference_formatter.set_useOffset(False)
@@ -692,9 +674,7 @@ def main(scenario: str) -> None:
 
     print(output_path)
     print(data_path)
-    print(
-        f"mesh: {coordinates.shape[0]} vertices, {cells.shape[0]} triangles"
-    )
+    print(f"mesh: {coordinates.shape[0]} vertices, {cells.shape[0]} triangles")
     print(
         f"homogenized: c²={average_speed_squared:.6f}, "
         f"b={average_damping:.6f}, alpha={average_order:.6f}"

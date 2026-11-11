@@ -160,11 +160,14 @@ class SourceActionEvaluator:
         kernel, weighted_values = self._quadrature_kernel(sources, points)
         offsets = np.cumsum([0] + [source.points.shape[0] for source in sources])
         self.quadrature_evaluations += len(sources)
-        return -self.normalization * np.add.reduceat(
-            kernel * weighted_values[None, :],
-            offsets[:-1],
-            axis=1,
-        ).T
+        return (
+            -self.normalization
+            * np.add.reduceat(
+                kernel * weighted_values[None, :],
+                offsets[:-1],
+                axis=1,
+            ).T
+        )
 
     def _quadrature_kernel(
         self,

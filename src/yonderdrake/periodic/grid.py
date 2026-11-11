@@ -114,9 +114,7 @@ class PeriodicGridMap:
             shape=reconstructed.shape,
             lengths=reconstructed.lengths,
             origins=reconstructed.origins,
-            global_to_flat=reconstructed.global_to_flat[
-                owned_start:owned_end
-            ].copy(),
+            global_to_flat=reconstructed.global_to_flat[owned_start:owned_end].copy(),
             global_offset=owned_start,
         )
 
@@ -167,8 +165,7 @@ class PeriodicGridMap:
             float(axis_levels[-1] - axis_levels[0]) for axis_levels in levels
         )
         tolerances = tuple(
-            512.0 * np.finfo(np.float64).eps * max(1.0, length)
-            for length in lengths
+            512.0 * np.finfo(np.float64).eps * max(1.0, length) for length in lengths
         )
         for axis_levels, tolerance in zip(levels, tolerances, strict=True):
             widths = np.diff(axis_levels)
@@ -221,15 +218,9 @@ class PeriodicGridMap:
                 raise ValueError(
                     "periodic mesh cells must be axis-aligned tensor-product cells"
                 )
-            expected_corners = {
-                tuple(index)
-                for index in np.ndindex(*(2,) * dimension)
-            }
+            expected_corners = {tuple(index) for index in np.ndindex(*(2,) * dimension)}
             normalized_corners = {
-                tuple(
-                    axis_indices[axis].index(raw[axis])
-                    for axis in range(dimension)
-                )
+                tuple(axis_indices[axis].index(raw[axis]) for axis in range(dimension))
                 for raw in raw_corners
             }
             if normalized_corners != expected_corners:
@@ -295,9 +286,7 @@ class PeriodicFourierBackend:
             )
             reshape = [1] * len(grid.shape)
             reshape[axis] = frequency.size
-            wave_number_squared += (
-                2.0 * np.pi * frequency.reshape(reshape)
-            ) ** 2
+            wave_number_squared += (2.0 * np.pi * frequency.reshape(reshape)) ** 2
         self._multiplier = wave_number_squared**order
         self._multiplier[(0,) * len(grid.shape)] = 0.0
         self.applications = 0
@@ -539,21 +528,13 @@ class DistributedPeriodicFourierBackend:
             dtype=np.int64,
         )
         self._slab_send_counts = self._local_rows * column_counts
-        self._slab_send_displacements = _displacements(
-            self._slab_send_counts
-        )
+        self._slab_send_displacements = _displacements(self._slab_send_counts)
         self._slab_receive_counts = row_counts * self._local_columns
-        self._slab_receive_displacements = _displacements(
-            self._slab_receive_counts
-        )
+        self._slab_receive_displacements = _displacements(self._slab_receive_counts)
         self._column_send_counts = row_counts * self._local_columns
-        self._column_send_displacements = _displacements(
-            self._column_send_counts
-        )
+        self._column_send_displacements = _displacements(self._column_send_counts)
         self._column_receive_counts = self._local_rows * column_counts
-        self._column_receive_displacements = _displacements(
-            self._column_receive_counts
-        )
+        self._column_receive_displacements = _displacements(self._column_receive_counts)
         self._multiplier = self._local_multiplier()
         self.applications = 0
 
@@ -702,7 +683,6 @@ class DistributedPeriodicFourierBackend:
             "replicated_grid_map": False,
             "local_grid_map_values": self.grid.global_to_flat.size,
             "local_real_values": self._local_rows * self._tail_size,
-            "local_fourier_values": self.grid.shape[0]
-            * self._local_columns,
+            "local_fourier_values": self.grid.shape[0] * self._local_columns,
             "applications": self.applications,
         }

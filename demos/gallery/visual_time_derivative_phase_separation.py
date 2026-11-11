@@ -65,9 +65,7 @@ def main() -> None:
     x, y, z = fd.SpatialCoordinate(mesh)
     initial_pattern = 0.46 * (
         fd.sin(2.2 * fd.pi * x) * fd.sin(2.8 * fd.pi * y)
-        + 0.62
-        * fd.sin(3.4 * fd.pi * y + 0.35)
-        * fd.sin(2.1 * fd.pi * z)
+        + 0.62 * fd.sin(3.4 * fd.pi * y + 0.35) * fd.sin(2.1 * fd.pi * z)
         + 0.38 * fd.sin(2.7 * fd.pi * (z + x))
     )
     time = fd.Constant(0.0)
@@ -86,14 +84,10 @@ def main() -> None:
 
     ordinary_previous = fields["Classical"].copy(deepcopy=True)
     ordinary_test = fd.TestFunction(space)
-    ordinary_residual = (
-        fd.inner(
-            (fields["Classical"] - ordinary_previous) / step_size,
-            ordinary_test,
-        )
-        * fd.dx
-        + spatial_residual(fields["Classical"], ordinary_test)
-    )
+    ordinary_residual = fd.inner(
+        (fields["Classical"] - ordinary_previous) / step_size,
+        ordinary_test,
+    ) * fd.dx + spatial_residual(fields["Classical"], ordinary_test)
     solver_parameters = {
         "snes_type": "newtonls",
         "snes_rtol": 1.0e-9,
@@ -107,10 +101,9 @@ def main() -> None:
         ("Riemann–Liouville", RiemannLiouvilleDerivative),
     ):
         test = fd.TestFunction(space)
-        fractional_residuals[name] = (
-            fd.inner(marker(fields[name], alpha), test) * fd.dx
-            + spatial_residual(fields[name], test)
-        )
+        fractional_residuals[name] = fd.inner(
+            marker(fields[name], alpha), test
+        ) * fd.dx + spatial_residual(fields[name], test)
     fractional_steppers = {}
     for name in ("Caputo", "Riemann–Liouville"):
         fractional_steppers[name] = TimeMemoryStepper(
@@ -139,9 +132,7 @@ def main() -> None:
         return float(
             fd.assemble(
                 (
-                    0.5
-                    * interface_width**2
-                    * fd.inner(fd.grad(field), fd.grad(field))
+                    0.5 * interface_width**2 * fd.inner(fd.grad(field), fd.grad(field))
                     + 0.25 * (field**2 - 1.0) ** 2
                 )
                 * fd.dx
@@ -150,16 +141,11 @@ def main() -> None:
 
     times = [0.0]
     histories = {
-        name: [np.asarray(field.dat.data_ro).copy()]
-        for name, field in fields.items()
+        name: [np.asarray(field.dat.data_ro).copy()] for name, field in fields.items()
     }
-    energies = {
-        name: [free_energy(field)]
-        for name, field in fields.items()
-    }
+    energies = {name: [free_energy(field)] for name, field in fields.items()}
     contrasts = {
-        name: [float(fd.assemble(field**2 * fd.dx))]
-        for name, field in fields.items()
+        name: [float(fd.assemble(field**2 * fd.dx))] for name, field in fields.items()
     }
     ordinary_iterations = 0
     number_of_steps = round(args.final_time / args.dt)
@@ -176,10 +162,7 @@ def main() -> None:
             energies[name].append(free_energy(field))
             contrasts[name].append(float(fd.assemble(field**2 * fd.dx)))
 
-    history_arrays = {
-        name: np.asarray(values)
-        for name, values in histories.items()
-    }
+    history_arrays = {name: np.asarray(values) for name, values in histories.items()}
     data_path = destination / "time-derivative-phase-separation-data.csv.gz"
     diagnostic_series = {}
     for name in model_names:
@@ -247,9 +230,7 @@ def main() -> None:
             vmin=-1.0,
             vmax=1.0,
         )
-        surface.set_array(
-            np.mean(history_arrays[name][0][cells], axis=1)
-        )
+        surface.set_array(np.mean(history_arrays[name][0][cells], axis=1))
         surface_axis.set_title(name, loc="left", color=model_color)
         surface_axis.view_init(elev=22, azim=-58)
         surface_axis.set_box_aspect((1.0, 1.0, 1.0))
@@ -356,20 +337,14 @@ def main() -> None:
     def update(frame: int):
         artists = []
         for row, name in enumerate(model_names):
-            surfaces[row].set_array(
-                np.mean(history_arrays[name][frame][cells], axis=1)
-            )
+            surfaces[row].set_array(np.mean(history_arrays[name][frame][cells], axis=1))
             surfaces[row].set_clim(-1.0, 1.0)
             surface_axes[row].view_init(
                 elev=22,
                 azim=-58 + 0.7 * frame,
             )
-            energy_markers[row].set_offsets(
-                [[times[frame], energies[name][frame]]]
-            )
-            contrast_markers[row].set_offsets(
-                [[times[frame], contrasts[name][frame]]]
-            )
+            energy_markers[row].set_offsets([[times[frame], energies[name][frame]]])
+            contrast_markers[row].set_offsets([[times[frame], contrasts[name][frame]]])
             artists.extend(
                 (
                     surfaces[row],
@@ -395,10 +370,7 @@ def main() -> None:
     print(gif_path)
     print(data_path)
     for name in model_names:
-        print(
-            f"{name}: energy {energies[name][0]:.6e} -> "
-            f"{energies[name][-1]:.6e}"
-        )
+        print(f"{name}: energy {energies[name][0]:.6e} -> {energies[name][-1]:.6e}")
     print(f"ordinary nonlinear iterations: {ordinary_iterations}")
     print("caputo:", fractional_steppers["Caputo"].solver_stats())
     print(

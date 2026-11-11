@@ -140,4 +140,3 @@ def normalized_array(values: Any) -> np.ndarray:
     values = np.asarray(values, dtype=np.float64).copy()
     maximum = float(np.max(np.abs(values), initial=0.0))
     return values if maximum == 0.0 else values / maximum
-

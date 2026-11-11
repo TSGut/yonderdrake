@@ -14,9 +14,7 @@ BRAINWEB_PAGE = "https://brainweb.bic.mni.mcgill.ca/anatomic_normal.html"
 BRAINWEB_DOWNLOAD = "https://brainweb.bic.mni.mcgill.ca/cgi/brainweb1"
 BRAINWEB_ALIAS = "phantom_1.0mm_normal_crisp"
 BRAINWEB_SHAPE_ZYX = (181, 217, 181)
-BRAINWEB_RAW_SHA256 = (
-    "8693f9fde4f2b233237f2c5d0c4e4e2aac705bb08efd1e13ae70079ab7456c54"
-)
+BRAINWEB_RAW_SHA256 = "8693f9fde4f2b233237f2c5d0c4e4e2aac705bb08efd1e13ae70079ab7456c54"
 BRAINWEB_SLICE_INDEX = 80
 MM_PER_MODEL_UNIT = 90.0
 
@@ -96,9 +94,7 @@ def load_brainweb_slice(
             f"BrainWeb phantom has {len(raw)} bytes; expected {expected_size}"
         )
     if not 0 <= slice_index < BRAINWEB_SHAPE_ZYX[0]:
-        raise ValueError(
-            f"slice index must be in [0, {BRAINWEB_SHAPE_ZYX[0] - 1}]"
-        )
+        raise ValueError(f"slice index must be in [0, {BRAINWEB_SHAPE_ZYX[0] - 1}]")
     volume = np.frombuffer(raw, dtype=np.uint8).reshape(BRAINWEB_SHAPE_ZYX)
     return np.array(volume[slice_index], copy=True)
 
@@ -112,12 +108,8 @@ def slice_coordinates() -> tuple[np.ndarray, np.ndarray]:
 
 def sample_labels(labels: np.ndarray, points: np.ndarray) -> np.ndarray:
     """Nearest-neighbour sample a BrainWeb slice at model-coordinate points."""
-    x_index = np.rint(
-        points[:, 0] * MM_PER_MODEL_UNIT + 90.0
-    ).astype(np.int64)
-    y_index = np.rint(
-        points[:, 1] * MM_PER_MODEL_UNIT + 126.0
-    ).astype(np.int64)
+    x_index = np.rint(points[:, 0] * MM_PER_MODEL_UNIT + 90.0).astype(np.int64)
+    y_index = np.rint(points[:, 1] * MM_PER_MODEL_UNIT + 126.0).astype(np.int64)
     result = np.zeros(points.shape[0], dtype=np.uint8)
     inside = (
         (x_index >= 0)

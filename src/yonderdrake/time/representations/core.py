@@ -124,8 +124,7 @@ class LubichCQ:
         description: dict[str, Any] = {
             "representation": "LubichCQ",
             "reference": (
-                "doi:10.1137/0517050; doi:10.1007/BF01398686; "
-                "doi:10.1007/BF01398687"
+                "doi:10.1137/0517050; doi:10.1007/BF01398686; doi:10.1007/BF01398687"
             ),
             "order": self.order,
             "num_corrections": self.num_corrections,
@@ -141,8 +140,7 @@ class LubichCQ:
                 {
                     "alpha": order,
                     "starting_exponents": tuple(
-                        float((index + 1) * order)
-                        for index in range(corrections)
+                        float((index + 1) * order) for index in range(corrections)
                     ),
                     "starting_system_condition": condition,
                     "starting_system_recommended": (
@@ -330,8 +328,7 @@ class FastObliviousCQ:
         regular = ~near_zero
         theta_cotangent[regular] = theta[regular] / np.tan(theta[regular])
         derivative[regular] = (
-            1.0 / np.tan(theta[regular])
-            - theta[regular] / np.sin(theta[regular]) ** 2
+            1.0 / np.tan(theta[regular]) - theta[regular] / np.sin(theta[regular]) ** 2
         )
         crossing = min(
             1.0 - exp(-_TALBOT_GROWTH / oldest),
@@ -440,9 +437,7 @@ class OscillatorSpectrum:
             )
         if frequencies.size == 0:
             raise ValueError("a spectrum must contain at least one mode")
-        if not np.all(np.isfinite(frequencies)) or not np.all(
-            frequencies > 0.0
-        ):
+        if not np.all(np.isfinite(frequencies)) or not np.all(frequencies > 0.0):
             raise ValueError("all frequencies must be finite and positive")
         if not np.all(np.isfinite(weights)) or not np.all(weights > 0.0):
             raise ValueError("all weights must be finite and positive")
@@ -540,9 +535,7 @@ def validate_checkpoint_representation(
         expected = representation.describe(alpha)
     for field, expected_value in expected.items():
         if field not in metadata:
-            raise ValueError(
-                "checkpoint representation metadata is incomplete"
-            )
+            raise ValueError("checkpoint representation metadata is incomplete")
         observed_value = metadata[field]
         if isinstance(expected_value, tuple):
             # Checkpoint files store sequences such as quadrature nodes or
@@ -555,9 +548,7 @@ def validate_checkpoint_representation(
                 ) from error
             expected_value = tuple(float(value) for value in expected_value)
         if observed_value != expected_value:
-            raise ValueError(
-                "checkpoint representation does not match the stepper"
-            )
+            raise ValueError("checkpoint representation does not match the stepper")
 
 
 class _JacobiRepresentation:
@@ -654,9 +645,7 @@ class Cayley(_JacobiRepresentation):
     """
 
     _name = "Cayley"
-    _reference = (
-        "doi:10.1007/s11075-008-9193-8, doi:10.1007/s00466-010-0510-4"
-    )
+    _reference = "doi:10.1007/s11075-008-9193-8, doi:10.1007/s00466-010-0510-4"
 
     def __init__(
         self,
@@ -669,13 +658,9 @@ class Cayley(_JacobiRepresentation):
     ) -> None:
         declared_range = t_final is not None or min_step is not None
         if power is not None and declared_range:
-            raise ValueError(
-                "give either power or the t_final and min_step pair"
-            )
+            raise ValueError("give either power or the t_final and min_step pair")
         if power is None and not declared_range:
-            raise ValueError(
-                "Cayley requires power, or t_final together with min_step"
-            )
+            raise ValueError("Cayley requires power, or t_final together with min_step")
         super().__init__(num_modes, rate_scale=rate_scale)
         if declared_range:
             if t_final is None or min_step is None:
@@ -833,9 +818,7 @@ class Diethelm2008(_JacobiRepresentation):
         ratio = (1.0 - nodes) / denominator
         rates = np.square(ratio)
         weights = (
-            (4.0 * sin(pi * alpha) / pi)
-            * quadrature_weights
-            / np.square(denominator)
+            (4.0 * sin(pi * alpha) / pi) * quadrature_weights / np.square(denominator)
         )
         return rates, weights
 
@@ -860,8 +843,6 @@ class BirkSong(_JacobiRepresentation):
         ratio = (1.0 - nodes) / denominator
         rates = np.power(ratio, 4)
         weights = (
-            (8.0 * sin(pi * alpha) / pi)
-            * quadrature_weights
-            / np.power(denominator, 4)
+            (8.0 * sin(pi * alpha) / pi) * quadrature_weights / np.power(denominator, 4)
         )
         return rates, weights

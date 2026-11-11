@@ -321,6 +321,7 @@ def _near_field_entries(
         shape=shape,
     ).tocsr()
 
+
 class HierarchicalRieszBackend:
     """Compress well-separated Galerkin blocks with ACA."""
 

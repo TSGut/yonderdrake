@@ -53,9 +53,7 @@ def validate_exterior_bcs(
     comm = space.mesh().comm
     homogeneous = True
     for bc in values:
-        if not hasattr(bc, "function_space") or not hasattr(
-            bc, "function_arg"
-        ):
+        if not hasattr(bc, "function_space") or not hasattr(bc, "function_arg"):
             raise TypeError("bcs must contain Firedrake DirichletBC objects")
         if bc.function_space() != space:
             raise ValueError("every boundary condition must act on u's space")
@@ -82,9 +80,7 @@ def validate_exterior_bcs(
         )
     )
     if boundary_nodes == 0 or not covered:
-        raise ValueError(
-            "bcs must collectively cover the complete exterior boundary"
-        )
+        raise ValueError("bcs must collectively cover the complete exterior boundary")
     return values
 
 

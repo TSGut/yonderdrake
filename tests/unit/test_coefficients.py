@@ -38,9 +38,7 @@ def test_stable_recurrence_scalars(z: float) -> None:
     with mp.workdps(80):
         high_z = mp.mpf(str(z))
         expected_exp = mp.exp(-high_z)
-        expected_phi1 = (
-            mp.mpf(1) if z == 0.0 else -mp.expm1(-high_z) / high_z
-        )
+        expected_phi1 = mp.mpf(1) if z == 0.0 else -mp.expm1(-high_z) / high_z
     assert math.isclose(float(exp_neg(z)), float(expected_exp), rel_tol=2.0e-15)
     assert math.isclose(float(phi1(z)), float(expected_phi1), rel_tol=2.0e-15)
 
@@ -58,9 +56,7 @@ def test_phi1_stability_branch_avoids_subtractive_cancellation() -> None:
 
 @pytest.mark.unit
 def test_psi_matches_high_precision_across_its_crossover() -> None:
-    arguments = np.concatenate(
-        ([0.0], np.geomspace(1.0e-16, 1.0e3, 160))
-    )
+    arguments = np.concatenate(([0.0], np.geomspace(1.0e-16, 1.0e3, 160)))
     with mp.workdps(80):
         expected = [
             0.5
@@ -100,8 +96,8 @@ def test_vectorized_recurrence_scalars_and_validation() -> None:
 @pytest.mark.unit
 def test_quadratic_recurrence_uses_a_linear_starting_step() -> None:
     spectrum = BirkSong(8).spectrum(0.6)
-    linear_decay, linear_interpolation, linear_implicit = (
-        recurrence_coefficients(spectrum, 0.125)
+    linear_decay, linear_interpolation, linear_implicit = recurrence_coefficients(
+        spectrum, 0.125
     )
     decay, current, previous, implicit, previous_weight = (
         quadratic_recurrence_coefficients(
@@ -116,19 +112,13 @@ def test_quadratic_recurrence_uses_a_linear_starting_step() -> None:
     assert implicit == linear_implicit
     assert previous_weight == 0.0
 
-    _, current, old, implicit, old_implicit = (
-        quadratic_recurrence_coefficients(
-            spectrum,
-            0.125,
-            previous_step_size=0.125,
-        )
+    _, current, old, implicit, old_implicit = quadratic_recurrence_coefficients(
+        spectrum,
+        0.125,
+        previous_step_size=0.125,
     )
-    expected_current = 0.5 * linear_interpolation + psi(
-        spectrum.rates * 0.125
-    )
-    expected_old = 0.5 * linear_interpolation - psi(
-        spectrum.rates * 0.125
-    )
+    expected_current = 0.5 * linear_interpolation + psi(spectrum.rates * 0.125)
+    expected_old = 0.5 * linear_interpolation - psi(spectrum.rates * 0.125)
     np.testing.assert_allclose(current, expected_current, rtol=0.0, atol=1.0e-16)
     np.testing.assert_allclose(old, expected_old, rtol=0.0, atol=1.0e-16)
     assert implicit == pytest.approx(np.dot(spectrum.weights, current))
@@ -164,12 +154,10 @@ def test_variable_step_quadratic_weights_integrate_the_interpolant(
     # the two increments for any step ratio, not just the uniform one.
     rates = np.array([1.0e-5, 0.3, 4.0, 60.0, 500.0])
     spectrum = DiffusiveSpectrum(rates, np.ones_like(rates), MappingProxyType({}))
-    _, current, previous, implicit, previous_weight = (
-        quadratic_recurrence_coefficients(
-            spectrum,
-            step_size,
-            previous_step_size=previous_step_size,
-        )
+    _, current, previous, implicit, previous_weight = quadratic_recurrence_coefficients(
+        spectrum,
+        step_size,
+        previous_step_size=previous_step_size,
     )
     u_old, u, u_new = _QUADRATIC_SAMPLES
     slope = _interpolant_slope(step_size, previous_step_size)
@@ -234,17 +222,13 @@ def _power_recurrence_error(alpha: float, steps: int, interpolant: str) -> float
     for step in range(1, steps + 1):
         current = (step * step_size) ** 2
         if interpolant == "quadratic":
-            decay, current_weight, old_weight, _, _ = (
-                quadratic_recurrence_coefficients(
-                    spectrum,
-                    step_size,
-                    previous_step_size=previous_step_size,
-                )
+            decay, current_weight, old_weight, _, _ = quadratic_recurrence_coefficients(
+                spectrum,
+                step_size,
+                previous_step_size=previous_step_size,
             )
         else:
-            decay, current_weight, _ = recurrence_coefficients(
-                spectrum, step_size
-            )
+            decay, current_weight, _ = recurrence_coefficients(spectrum, step_size)
             old_weight = np.zeros_like(current_weight)
         modes = (
             decay * modes
@@ -266,8 +250,7 @@ def test_recurrence_interpolants_have_their_expected_orders(alpha: float) -> Non
         ("quadratic", 3.0),
     ):
         errors = [
-            _power_recurrence_error(alpha, count, interpolant)
-            for count in counts
+            _power_recurrence_error(alpha, count, interpolant) for count in counts
         ]
         orders = np.log2(np.asarray(errors[:-1]) / errors[1:])
         assert orders[-1] == pytest.approx(expected_order, abs=0.035)
@@ -286,9 +269,11 @@ def test_gauss_jacobi_integrates_expected_moments(
     with mp.workdps(80):
         for degree in range(2 * num_nodes):
             expected = mp.quad(
-                lambda x, degree=degree: x**degree
-                * (1 - x) ** mp.mpf(str(alpha))
-                * (1 + x) ** mp.mpf(str(beta)),
+                lambda x, degree=degree: (
+                    x**degree
+                    * (1 - x) ** mp.mpf(str(alpha))
+                    * (1 + x) ** mp.mpf(str(beta))
+                ),
                 [-1, 0, 1],
             )
             observed = np.dot(weights, nodes**degree)

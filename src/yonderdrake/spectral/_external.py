@@ -33,12 +33,8 @@ class SpectralExternalOperator(LinearExternalOperator):
                 "num_nodes": quadrature.num_nodes,
                 "step": quadrature.step,
                 "log_shifts": quadrature.log_shifts.copy(),
-                "requested_truncation_target": (
-                    quadrature.truncation_target
-                ),
-                "effective_truncation_target": (
-                    quadrature.effective_truncation_target
-                ),
+                "requested_truncation_target": (quadrature.truncation_target),
+                "effective_truncation_target": (quadrature.effective_truncation_target),
                 "estimated_model_error": quadrature.estimated_model_error,
                 "shift_cache": self.operator_data["shift_cache"],
                 "cached_shift_solvers": 0,

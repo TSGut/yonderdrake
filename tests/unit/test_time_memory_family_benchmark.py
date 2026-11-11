@@ -43,9 +43,9 @@ def test_cost_matched_benchmark_tunes_family_specific_controls() -> None:
         "bdf1",
         "bdf2",
     }
-    assert {
-        candidate.step_size for candidate in families["Alikhanov L2-1-sigma"]
-    } == {0.025}
+    assert {candidate.step_size for candidate in families["Alikhanov L2-1-sigma"]} == {
+        0.025
+    }
     assert (
         len(
             {

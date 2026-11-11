@@ -408,9 +408,7 @@ def spatial_realizations() -> None:
         periodic_frequencies,
     )
     periodic_symbol = (periodic_kx**2 + periodic_ky**2) ** order
-    periodic_core = np.fft.ifft2(
-        periodic_symbol * np.fft.fft2(interior_samples)
-    ).real
+    periodic_core = np.fft.ifft2(periodic_symbol * np.fft.fft2(interior_samples)).real
     periodic = np.pad(periodic_core, ((0, 1), (0, 1)), mode="wrap")
 
     spectral /= np.max(np.abs(spectral))
@@ -494,13 +492,19 @@ def spatial_realizations() -> None:
                         y1 = mesh_coordinates[row + 1]
                         if (row + column) % 2:
                             panel.plot(
-                                [x0, x1], [y1, y0], color="white",
-                                linewidth=0.32, alpha=0.32,
+                                [x0, x1],
+                                [y1, y0],
+                                color="white",
+                                linewidth=0.32,
+                                alpha=0.32,
                             )
                         else:
                             panel.plot(
-                                [x0, x1], [y0, y1], color="white",
-                                linewidth=0.32, alpha=0.32,
+                                [x0, x1],
+                                [y0, y1],
+                                color="white",
+                                linewidth=0.32,
+                                alpha=0.32,
                             )
         panel.add_patch(
             Polygon(
@@ -735,16 +739,12 @@ def quickstart_spatial_diffusion() -> None:
         identifier, x_value, y_value, _ = row.split()
         node_ids.append(int(identifier))
         node_values.append((float(x_value), float(y_value)))
-    node_lookup = {
-        identifier: index for index, identifier in enumerate(node_ids)
-    }
+    node_lookup = {identifier: index for index, identifier in enumerate(node_ids)}
     points = np.asarray(node_values, dtype=np.float64)
     element_start = lines.index("$Elements")
     element_count = int(lines[element_start + 1])
     cells_list = []
-    for row in lines[
-        element_start + 2 : element_start + 2 + element_count
-    ]:
+    for row in lines[element_start + 2 : element_start + 2 + element_count]:
         values = tuple(int(value) for value in row.split())
         if values[1] != 2:
             continue
@@ -799,9 +799,7 @@ def quickstart_spatial_diffusion() -> None:
         shape=(dimension, dimension),
     ).tocsr()
 
-    initial_full = np.exp(
-        -45.0 * (points[:, 0] ** 2 + (points[:, 1] + 0.12) ** 2)
-    )
+    initial_full = np.exp(-45.0 * (points[:, 0] ** 2 + (points[:, 1] + 0.12) ** 2))
     initial_full[~interior] = 0.0
     initial_full /= np.max(initial_full)
     initial = initial_full[interior]
@@ -836,9 +834,7 @@ def quickstart_spatial_diffusion() -> None:
             previous = current
         return states
 
-    classical_system = (
-        caputo_scale * mass_matrix + diffusivity * stiffness
-    ).tocsc()
+    classical_system = (caputo_scale * mass_matrix + diffusivity * stiffness).tocsc()
     classical_solve = factorized(classical_system)
     classical_reduced_states = evolve(
         initial,
@@ -857,9 +853,7 @@ def quickstart_spatial_diffusion() -> None:
     eigenvalues = eigenvalues[ordering]
     eigenvectors = eigenvectors[:, ordering]
     initial_coefficients = eigenvectors.T @ (mass * initial)
-    spectral_denominator = (
-        caputo_scale + diffusivity * eigenvalues**spatial_order
-    )
+    spectral_denominator = caputo_scale + diffusivity * eigenvalues**spatial_order
     spectral_coefficients = evolve(
         initial_coefficients,
         lambda value: value / spectral_denominator,
@@ -983,9 +977,7 @@ def _quickstart_relaxation_solution(
     v = fd.TestFunction(space)
     t = fd.Constant(0.0)
     dt = fd.Constant(time_step)
-    residual = (
-        fd.inner(CaputoDerivative(u, alpha), v) + fd.inner(u, v)
-    ) * fd.dx
+    residual = (fd.inner(CaputoDerivative(u, alpha), v) + fd.inner(u, v)) * fd.dx
     stepper = TimeMemoryStepper(residual, BirkSong(num_modes), t, dt, u)
 
     times = [0.0]
@@ -1005,10 +997,7 @@ def quickstart_relaxation() -> None:
     alpha = 0.6
     time_values, computed_values = _quickstart_relaxation_solution(48)
     exact_values = np.asarray(
-        [
-            _mittag_leffler(alpha, -(time_value**alpha))
-            for time_value in time_values
-        ]
+        [_mittag_leffler(alpha, -(time_value**alpha)) for time_value in time_values]
     )
     absolute_error = np.abs(computed_values - exact_values)
 
@@ -1069,10 +1058,7 @@ def quickstart_relaxation() -> None:
 
     refined_time, refined_values = _quickstart_relaxation_solution(256, 0.001)
     refined_exact = np.asarray(
-        [
-            _mittag_leffler(alpha, -(time_value**alpha))
-            for time_value in refined_time
-        ]
+        [_mittag_leffler(alpha, -(time_value**alpha)) for time_value in refined_time]
     )
     refined_error = np.abs(refined_values - refined_exact)
     fig, (solution_axis, error_axis) = plt.subplots(

@@ -65,9 +65,9 @@ def test_variable_steps_match_independent_oscillator_update() -> None:
             spectrum.weights,
             cosine * positions + sine_over_frequency * velocities,
         )
-        updated = (
-            implicit_weight * scalar_value - history
-        ) / (implicit_weight + reaction)
+        updated = (implicit_weight * scalar_value - history) / (
+            implicit_weight + reaction
+        )
         increment = updated - scalar_value
         old_positions = positions.copy()
         positions = (
@@ -123,9 +123,7 @@ def test_checkpoint_and_reset_cover_both_oscillator_fields() -> None:
     target.reset(2.0, 0.0)
     assert fd.norm(target_solution - 2.0) < 1.0e-14
     assert all(fd.norm(field) == 0.0 for field in target.history)
-    assert all(
-        fd.norm(field) == 0.0 for field in target.oscillator_velocities
-    )
+    assert all(fd.norm(field) == 0.0 for field in target.oscillator_velocities)
 
 
 @pytest.mark.verification

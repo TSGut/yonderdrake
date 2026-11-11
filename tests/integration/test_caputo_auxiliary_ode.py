@@ -32,9 +32,7 @@ def make_relaxation_stepper(
     v = fd.TestFunction(space)
     t = fd.Constant(0.0)
     dt = fd.Constant(step_size)
-    residual = (
-        fd.inner(CaputoDerivative(u, 0.6), v) + fd.inner(u, v)
-    ) * fd.dx
+    residual = (fd.inner(CaputoDerivative(u, 0.6), v) + fd.inner(u, v)) * fd.dx
     stepper = TimeMemoryStepper(
         residual,
         representation,
@@ -136,9 +134,7 @@ def test_auxiliary_residual_time_is_evaluated_at_end_of_step(
     t = fd.Constant(0.0)
     dt = fd.Constant(0.1)
     residual = (
-        fd.inner(CaputoDerivative(u, 0.6), v)
-        + fd.inner(u, v)
-        - fd.inner(t, v)
+        fd.inner(CaputoDerivative(u, 0.6), v) + fd.inner(u, v) - fd.inner(t, v)
     ) * fd.dx
     stepper = TimeMemoryStepper(
         residual,
@@ -150,14 +146,8 @@ def test_auxiliary_residual_time_is_evaluated_at_end_of_step(
         solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
     )
     z = representation.spectrum(0.6).rates * float(dt)
-    response = (
-        1.0 / (1.0 + z)
-        if scheme == "backward_euler"
-        else 1.0 / (1.0 + 0.5 * z)
-    )
-    coefficient = float(
-        np.dot(representation.spectrum(0.6).weights, response)
-    )
+    response = 1.0 / (1.0 + z) if scheme == "backward_euler" else 1.0 / (1.0 + 0.5 * z)
+    coefficient = float(np.dot(representation.spectrum(0.6).weights, response))
 
     stepper.advance()
 
@@ -248,8 +238,7 @@ def auxiliary_power_value(scheme: str, step_size: float) -> float:
     for index in range(1, round(1.0 / step_size) + 1):
         target_time = index * step_size
         source.assign(
-            coefficient * target_time ** (2.0 - alpha)
-            + reaction * target_time**2
+            coefficient * target_time ** (2.0 - alpha) + reaction * target_time**2
         )
         stepper.advance()
         t.assign(t + dt)

@@ -128,10 +128,7 @@ def test_representation_constructions_have_common_reference_accuracy(
             nodes, weights = mp.gauss_quadrature(16, "glaguerre", alpha)
             expected_nodes = np.asarray([float(value) for value in nodes])
             expected_weights = np.asarray(
-                [
-                    float(weights[index] * mp.exp(nodes[index]))
-                    for index in range(16)
-                ]
+                [float(weights[index] * mp.exp(nodes[index])) for index in range(16)]
             )
         observed_nodes = observed.frequencies
     else:

@@ -45,9 +45,7 @@ def main() -> None:
         shift_solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
     )
     residual = (
-        inner(CaputoDerivative(u, alpha), v)
-        + inner(spatial, v)
-        - inner(source, v)
+        inner(CaputoDerivative(u, alpha), v) + inner(spatial, v) - inner(source, v)
     ) * dx
     stepper = TimeMemoryStepper(
         residual,

@@ -18,9 +18,7 @@ def test_orientation_is_canonical_and_arrays_are_immutable() -> None:
     forward = TriangleGeometry.from_vertices([[0, 0], [2, 0], [0, 1]])
     reverse = TriangleGeometry.from_vertices([[0, 0], [0, 1], [2, 0]])
     assert forward.area == reverse.area == 1.0
-    assert np.all(
-        forward.signed_edge_distances([0.2, 0.2]) < 0.0
-    )
+    assert np.all(forward.signed_edge_distances([0.2, 0.2]) < 0.0)
     with pytest.raises(ValueError):
         forward.vertices[0, 0] = 4.0
 
@@ -127,6 +125,4 @@ def test_degenerate_and_malformed_tetrahedra_fail() -> None:
         points[0, 0] = np.nan
         TetrahedronGeometry.from_vertices(points)
     with pytest.raises(ValueError, match="nondegenerate"):
-        TetrahedronGeometry.from_vertices(
-            [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]]
-        )
+        TetrahedronGeometry.from_vertices([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]])

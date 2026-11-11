@@ -38,6 +38,4 @@ class AuxiliaryODE:
 
     def __post_init__(self) -> None:
         if self.scheme not in {"backward_euler", "trapezoidal"}:
-            raise ValueError(
-                "scheme must be 'backward_euler' or 'trapezoidal'"
-            )
+            raise ValueError("scheme must be 'backward_euler' or 'trapezoidal'")

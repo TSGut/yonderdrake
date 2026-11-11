@@ -745,9 +745,7 @@ class CaputoWismerModel:
             for source in self._sources:
                 self._axpy(target, weight * source.signal[step], source.load)
             for array_source in self._array_sources:
-                load = array_source.array.adjoint_covector(
-                    array_source.signals[step]
-                )
+                load = array_source.array.adjoint_covector(array_source.signals[step])
                 self._axpy(target, weight, load)
 
     def _pressure_rhs(

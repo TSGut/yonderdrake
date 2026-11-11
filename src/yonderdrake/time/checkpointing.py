@@ -48,13 +48,8 @@ def validate_stepper_metadata(
     if tuple(state.get("parameters", ())) != tuple(parameters):
         raise ValueError("checkpoint time-memory parameters do not match")
     representations = state.get("representations")
-    if (
-        not isinstance(representations, list)
-        or len(representations) != len(parameters)
-    ):
-        raise ValueError(
-            "checkpoint representation count does not match the stepper"
-        )
+    if not isinstance(representations, list) or len(representations) != len(parameters):
+        raise ValueError("checkpoint representation count does not match the stepper")
     return representations
 
 
@@ -138,8 +133,7 @@ def inspect_checkpoint_file(
         not isinstance(fields, list)
         or not fields
         or any(
-            not isinstance(field, str)
-            or _NAME_PATTERN.fullmatch(field) is None
+            not isinstance(field, str) or _NAME_PATTERN.fullmatch(field) is None
             for field in fields
         )
     ):

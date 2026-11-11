@@ -30,7 +30,7 @@ stepper = TimeMemoryStepper(F, BirkSong(48), t, dt, u)
 
 for _ in range(100):
     stepper.advance()
-    t.assign(t + dt)          # the caller updates t after advance()
+    t.assign(t + dt)  # the caller updates t after advance()
 
 print(f"u({float(t):.2f}) = {u.dat.data_ro[0]:.6f}")
 ```

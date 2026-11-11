@@ -27,16 +27,14 @@ def gather_p1_animation_data(
     )
     triangle_coordinates = halo_coordinates[local_cells].copy()
     if any(
-        values.shape[1] != owned_coordinates.shape[0]
-        for values in histories.values()
+        values.shape[1] != owned_coordinates.shape[0] for values in histories.values()
     ):
         raise RuntimeError("CG1 history and coordinate ownership do not align")
 
     gathered_owned = communicator.gather(owned_coordinates, root=0)
     gathered_triangles = communicator.gather(triangle_coordinates, root=0)
     gathered_histories = {
-        name: communicator.gather(values, root=0)
-        for name, values in histories.items()
+        name: communicator.gather(values, root=0) for name, values in histories.items()
     }
     if communicator.rank != 0:
         return None

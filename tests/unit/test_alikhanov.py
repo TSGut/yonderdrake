@@ -20,32 +20,21 @@ def reference_increment_weights(alpha: float, step: int) -> np.ndarray:
         level = step - 1
         a = [sigma ** (1 - order)]
         a.extend(
-            (lag + sigma) ** (1 - order)
-            - (lag - 1 + sigma) ** (1 - order)
+            (lag + sigma) ** (1 - order) - (lag - 1 + sigma) ** (1 - order)
             for lag in range(1, level + 1)
         )
         b = [mp.mpf("0")]
         b.extend(
-            (
-                (lag + sigma) ** (2 - order)
-                - (lag - 1 + sigma) ** (2 - order)
-            )
+            ((lag + sigma) ** (2 - order) - (lag - 1 + sigma) ** (2 - order))
             / (2 - order)
-            - (
-                (lag + sigma) ** (1 - order)
-                + (lag - 1 + sigma) ** (1 - order)
-            )
-            / 2
+            - ((lag + sigma) ** (1 - order) + (lag - 1 + sigma) ** (1 - order)) / 2
             for lag in range(1, level + 1)
         )
         if level == 0:
             by_lag = [a[0]]
         else:
             by_lag = [a[0] + b[1]]
-            by_lag.extend(
-                a[lag] + b[lag + 1] - b[lag]
-                for lag in range(1, level)
-            )
+            by_lag.extend(a[lag] + b[lag + 1] - b[lag] for lag in range(1, level))
             by_lag.append(a[level] - b[level])
         return np.asarray([float(value) for value in reversed(by_lag)])
 

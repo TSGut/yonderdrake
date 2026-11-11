@@ -40,8 +40,7 @@ def make_linear_response(
     dt = fd.Constant(0.1)
     source = fd.Constant(0.0)
     residual = (
-        fd.inner(ExponentialMemory(u, decay_rate), test)
-        - fd.inner(source, test)
+        fd.inner(ExponentialMemory(u, decay_rate), test) - fd.inner(source, test)
     ) * fd.dx
     options = {}
     if formulation is not None:
@@ -66,9 +65,7 @@ def make_linear_response(
 @pytest.mark.verification
 def test_variable_steps_are_exact_for_a_linear_history() -> None:
     decay_rate = 1.7
-    u, time, dt, source, stepper = make_linear_response(
-        decay_rate=decay_rate
-    )
+    u, time, dt, source, stepper = make_linear_response(decay_rate=decay_rate)
     elapsed = 0.0
     for step_size in (0.07, 0.13, 0.04, 0.21):
         dt.assign(step_size)
@@ -88,9 +85,7 @@ def test_variable_steps_are_exact_for_a_linear_history() -> None:
 
 def quadratic_error(step_size: float) -> float:
     decay_rate = 0.8
-    u, time, dt, source, stepper = make_linear_response(
-        decay_rate=decay_rate
-    )
+    u, time, dt, source, stepper = make_linear_response(decay_rate=decay_rate)
     dt.assign(step_size)
     num_steps = round(1.0 / step_size)
     for index in range(1, num_steps + 1):
@@ -141,8 +136,7 @@ def test_caputo_fabrizio_wrapper_matches_its_exponential_definition() -> None:
         )
         * fd.dx,
         (
-            gain
-            * fd.inner(ExponentialMemory(fields[1], rate), test)
+            gain * fd.inner(ExponentialMemory(fields[1], rate), test)
             - fd.inner(source, test)
         )
         * fd.dx,
@@ -200,17 +194,13 @@ def test_mixed_caputo_and_exponential_markers_have_separate_modes() -> None:
     [None, AuxiliaryODE(scheme="backward_euler")],
 )
 def test_checkpoint_roundtrip(formulation) -> None:
-    u, time, dt, source, stepper = make_linear_response(
-        formulation=formulation
-    )
+    u, time, dt, source, stepper = make_linear_response(formulation=formulation)
     source.assign(0.0 if formulation is not None else 0.2)
     stepper.advance()
     time.assign(time + dt)
     state = copy.deepcopy(stepper.checkpoint_state())
 
-    other_u, _, _, _, other = make_linear_response(
-        formulation=formulation
-    )
+    other_u, _, _, _, other = make_linear_response(formulation=formulation)
     other.restore_checkpoint(state)
     assert np.allclose(other_u.dat.data_ro, u.dat.data_ro)
     assert other.solver_stats()["solves"] == 1
@@ -316,8 +306,7 @@ def test_auxiliary_backward_euler_matches_scalar_mode_equation() -> None:
     u = fd.Function(space).assign(1.0)
     test = fd.TestFunction(space)
     residual = (
-        fd.inner(ExponentialMemory(u, decay_rate), test)
-        + reaction * fd.inner(u, test)
+        fd.inner(ExponentialMemory(u, decay_rate), test) + reaction * fd.inner(u, test)
     ) * fd.dx
     with pytest.warns(ExponentialMemoryCompatibilityWarning):
         stepper = TimeMemoryStepper(

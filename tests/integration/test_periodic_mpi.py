@@ -16,22 +16,16 @@ def distributed_periodic_check(expected_size: int) -> None:
         interval_space = fd.FunctionSpace(interval, "CG", 1)
         (interval_x,) = fd.SpatialCoordinate(interval)
         interval_u = fd.Function(interval_space).interpolate(
-            fd.sin(fd.pi * interval_x)
-            + 0.25 * fd.cos(2.0 * fd.pi * interval_x)
+            fd.sin(fd.pi * interval_x) + 0.25 * fd.cos(2.0 * fd.pi * interval_x)
         )
         interval_operator = PeriodicFractionalLaplacian(interval_u, order)
         interval_result = fd.assemble(interval_operator)
         interval_expected = fd.Function(interval_space).interpolate(
             fd.pi ** (2.0 * order) * fd.sin(fd.pi * interval_x)
-            + 0.25
-            * (2.0 * fd.pi) ** (2.0 * order)
-            * fd.cos(2.0 * fd.pi * interval_x)
+            + 0.25 * (2.0 * fd.pi) ** (2.0 * order) * fd.cos(2.0 * fd.pi * interval_x)
         )
         assert fd.norm(interval_result - interval_expected) < 2.0e-12
-        assert (
-            interval_operator.diagnostics()["fft_backend"]
-            == "numpy-mpi-slab"
-        )
+        assert interval_operator.diagnostics()["fft_backend"] == "numpy-mpi-slab"
 
     rectangle = fd.PeriodicRectangleMesh(
         6,
@@ -98,9 +92,7 @@ def distributed_periodic_check(expected_size: int) -> None:
     operator_3d = PeriodicFractionalLaplacian(u_3d, order)
 
     result_3d = fd.assemble(operator_3d)
-    expected_3d = fd.Function(space_3d).interpolate(
-        eigenvalue_3d**order * u_3d
-    )
+    expected_3d = fd.Function(space_3d).interpolate(eigenvalue_3d**order * u_3d)
 
     assert fd.norm(result_3d - expected_3d) < 3.0e-12
     assert operator_3d.diagnostics()["shape"] == (6, 4, 3)

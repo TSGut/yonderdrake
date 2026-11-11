@@ -121,9 +121,7 @@ def _clear_multifunction_handlers_cache() -> None:
 _clear_multifunction_handlers_cache()
 
 
-FractionalDerivativeMarker = (
-    CaputoDerivativeMarker | RiemannLiouvilleDerivativeMarker
-)
+FractionalDerivativeMarker = CaputoDerivativeMarker | RiemannLiouvilleDerivativeMarker
 TimeMemoryMarker = FractionalDerivativeMarker | ExponentialMemoryMarker
 
 

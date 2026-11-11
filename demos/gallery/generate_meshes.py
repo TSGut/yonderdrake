@@ -29,8 +29,7 @@ class MeshRecipe:
 
 def _geo_source(recipe: MeshRecipe) -> str:
     points = [
-        f"Point({index}) = {{{x:.16g}, {y:.16g}, 0, "
-        f"{recipe.maximum_spacing:.16g}}};"
+        f"Point({index}) = {{{x:.16g}, {y:.16g}, 0, {recipe.maximum_spacing:.16g}}};"
         for index, (x, y) in enumerate(recipe.outline, start=1)
     ]
     count = len(points)
@@ -40,12 +39,10 @@ def _geo_source(recipe: MeshRecipe) -> str:
     ]
     entity_tags = ", ".join(str(index) for index in range(1, count + 1))
     refinement_tags = tuple(
-        count + index
-        for index in range(1, len(recipe.refinement_points) + 1)
+        count + index for index in range(1, len(recipe.refinement_points) + 1)
     )
     refinement_points = [
-        f"Point({tag}) = {{{x:.16g}, {y:.16g}, 0, "
-        f"{recipe.minimum_spacing:.16g}}};"
+        f"Point({tag}) = {{{x:.16g}, {y:.16g}, 0, {recipe.minimum_spacing:.16g}}};"
         for tag, (x, y) in zip(
             refinement_tags,
             recipe.refinement_points,
@@ -70,10 +67,7 @@ def _geo_source(recipe: MeshRecipe) -> str:
         f"Curve Loop(1) = {{{entity_tags}}};",
         "Plane Surface(1) = {1};",
         *(
-            [
-                "Point{" + ", ".join(map(str, refinement_tags)) + "} "
-                "In Surface{1};"
-            ]
+            ["Point{" + ", ".join(map(str, refinement_tags)) + "} In Surface{1};"]
             if refinement_tags
             else []
         ),
@@ -177,8 +171,7 @@ def _maze_geo_source(
         "maze[] = BooleanUnion{ Surface{1}; Delete; }"
         f"{{ Surface{{{tool_tags}}}; Delete; }};",
         "boundary[] = Boundary{ Surface{maze[]}; };",
-        "MeshSize { PointsOf{ Surface{maze[]}; } } = "
-        f"{minimum_spacing:.16g};",
+        f"MeshSize {{ PointsOf{{ Surface{{maze[]}}; }} }} = {minimum_spacing:.16g};",
         f"Point(10001) = {{{geometry.goal[0]:.16g}, "
         f"{geometry.goal[1]:.16g}, 0, {minimum_spacing:.16g}}};",
         "Point{10001} In Surface{maze[0]};",

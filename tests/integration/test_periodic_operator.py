@@ -51,8 +51,7 @@ def test_periodic_action_matches_rectangular_mode_and_weak_form() -> None:
     space = fd.FunctionSpace(mesh, "Q", 1)
     x, y = fd.SpatialCoordinate(mesh)
     u = fd.Function(space).interpolate(
-        fd.sin(2.0 * fd.pi * x / lengths[0])
-        * fd.cos(4.0 * fd.pi * y / lengths[1])
+        fd.sin(2.0 * fd.pi * x / lengths[0]) * fd.cos(4.0 * fd.pi * y / lengths[1])
     )
     order = 0.6
     eigenvalue = (2.0 * np.pi / lengths[0]) ** 2
@@ -162,9 +161,7 @@ def test_periodic_operator_solves_in_a_variational_residual() -> None:
     forcing = fd.Function(space).interpolate(fd.sin(2.0 * fd.pi * x))
     operator = PeriodicFractionalLaplacian(u, order)
     residual = (
-        fd.inner(u, test)
-        + fd.inner(operator, test)
-        - fd.inner(forcing, test)
+        fd.inner(u, test) + fd.inner(operator, test) - fd.inner(forcing, test)
     ) * fd.dx
 
     fd.solve(
@@ -178,9 +175,7 @@ def test_periodic_operator_solves_in_a_variational_residual() -> None:
             "ksp_rtol": 1.0e-12,
         },
     )
-    expected = fd.Function(space).interpolate(
-        forcing / (1.0 + eigenvalue**order)
-    )
+    expected = fd.Function(space).interpolate(forcing / (1.0 + eigenvalue**order))
 
     assert fd.norm(u - expected) < 2.0e-11
 

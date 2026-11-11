@@ -14,9 +14,7 @@ def scalar_action(quadrature, eigenvalue: float) -> float:
     positive_inverse_shifts = np.exp(-quadrature.log_shifts[~negative])
     return float(
         np.sum(
-            quadrature.weights[negative]
-            * eigenvalue
-            / (negative_shifts + eigenvalue)
+            quadrature.weights[negative] * eigenvalue / (negative_shifts + eigenvalue)
         )
         + np.sum(
             quadrature.weights[~negative]
@@ -33,10 +31,7 @@ def test_sinc_scalar_positive_power(order: float) -> None:
     quadrature = positive_power_sinc(order, 1.0e-8)
     approximate = scalar_action(quadrature, eigenvalue)
     assert approximate == pytest.approx(eigenvalue**order, rel=1.0e-8)
-    assert (
-        quadrature.estimated_model_error
-        <= quadrature.truncation_target
-    )
+    assert quadrature.estimated_model_error <= quadrature.truncation_target
 
 
 @pytest.mark.unit
@@ -77,15 +72,9 @@ def test_sinc_warns_and_remains_finite_below_float64_precision() -> None:
     with pytest.warns(RuntimeWarning, match="float64 precision"):
         quadrature = positive_power_sinc(0.9, 1.0e-300)
     assert quadrature.truncation_target == 1.0e-300
-    assert (
-        quadrature.effective_truncation_target
-        == np.finfo(np.float64).eps
-    )
+    assert quadrature.effective_truncation_target == np.finfo(np.float64).eps
     assert np.all(np.isfinite(quadrature.weights))
-    assert (
-        quadrature.estimated_model_error
-        <= quadrature.effective_truncation_target
-    )
+    assert quadrature.estimated_model_error <= quadrature.effective_truncation_target
 
 
 @pytest.mark.unit

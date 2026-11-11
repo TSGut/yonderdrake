@@ -32,9 +32,7 @@ def main() -> None:
     test = TestFunction(space)
     time = Constant(0.0)
     dt = Constant(step_size)
-    residual = (
-        inner(CaputoDerivative(u, 0.6), test) + inner(u, test)
-    ) * dx
+    residual = (inner(CaputoDerivative(u, 0.6), test) + inner(u, test)) * dx
     stepper = TimeMemoryStepper(
         residual,
         representation,

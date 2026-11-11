@@ -38,9 +38,7 @@ def main() -> None:
         target_quadrature_degree=3,
         assembly="matfree",
     )
-    residual = (
-        inner(CaputoDerivative(u, 0.55), v) + inner(spatial, v)
-    ) * dx
+    residual = (inner(CaputoDerivative(u, 0.55), v) + inner(spatial, v)) * dx
     stepper = TimeMemoryStepper(
         residual,
         BirkSong(8),

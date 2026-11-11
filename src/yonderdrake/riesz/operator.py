@@ -38,9 +38,7 @@ def RieszFractionalLaplacian(
     if extension != "zero":
         raise ValueError("extension must be 'zero'")
     if source_evaluation not in {"endpoint", "hybrid"}:
-        raise ValueError(
-            "source_evaluation must be 'endpoint' or 'hybrid'"
-        )
+        raise ValueError("source_evaluation must be 'endpoint' or 'hybrid'")
     if target_quadrature_rule not in {"boundary", "ordinary"}:
         raise ValueError("target_quadrature_rule must be 'boundary' or 'ordinary'")
     if assembly not in {"dense", "matfree", "hmatrix"}:

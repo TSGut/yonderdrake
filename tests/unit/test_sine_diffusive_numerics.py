@@ -112,9 +112,7 @@ def _sdr_relaxation(
             spectrum.weights,
             cosine * positions + sine_over_frequency * velocities,
         )
-        value = (
-            implicit_weight * values[step - 1] - history
-        ) / (implicit_weight + 1.0)
+        value = (implicit_weight * values[step - 1] - history) / (implicit_weight + 1.0)
         increment = value - values[step - 1]
         old_positions = positions.copy()
         positions = (
@@ -147,13 +145,12 @@ def _full_history_relaxation(
             left = interval * step_size
             right = left + step_size
             weight = (
-                (target - left) ** (1.0 - alpha)
-                - (target - right) ** (1.0 - alpha)
+                (target - left) ** (1.0 - alpha) - (target - right) ** (1.0 - alpha)
             ) / (step_size * gamma(2.0 - alpha))
             history += weight * increment
-        values[step] = (
-            implicit_weight * values[step - 1] - history
-        ) / (implicit_weight + 1.0)
+        values[step] = (implicit_weight * values[step - 1] - history) / (
+            implicit_weight + 1.0
+        )
         increments.append(values[step] - values[step - 1])
     return values
 
@@ -189,20 +186,14 @@ def test_exact_rotation_preserves_an_unforced_mode_energy() -> None:
     alpha = 0.4
     step_size = 0.037
     spectrum = SineDiffusive(8).spectrum(alpha)
-    cosine, sine_over_frequency, negative_frequency_sine, *_ = (
-        oscillator_coefficients(spectrum, alpha, step_size)
+    cosine, sine_over_frequency, negative_frequency_sine, *_ = oscillator_coefficients(
+        spectrum, alpha, step_size
     )
     positions = np.linspace(0.1, 0.8, 8)
     velocities = np.linspace(-0.4, 0.3, 8)
-    initial_energy = np.square(velocities) + np.square(
-        spectrum.frequencies * positions
-    )
+    initial_energy = np.square(velocities) + np.square(spectrum.frequencies * positions)
     old_positions = positions.copy()
     positions = cosine * old_positions + sine_over_frequency * velocities
-    velocities = (
-        negative_frequency_sine * old_positions + cosine * velocities
-    )
-    final_energy = np.square(velocities) + np.square(
-        spectrum.frequencies * positions
-    )
+    velocities = negative_frequency_sine * old_positions + cosine * velocities
+    final_energy = np.square(velocities) + np.square(spectrum.frequencies * positions)
     np.testing.assert_allclose(final_energy, initial_energy, rtol=2.0e-14)

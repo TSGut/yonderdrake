@@ -14,9 +14,7 @@ from yonderdrake import ModeCountAdvisoryWarning, YuanAgrawal
 def maximum_linear_error(representation: YuanAgrawal, alpha: float) -> float:
     spectrum = representation.spectrum(alpha)
     times = np.logspace(-2.0, 2.0, 81)
-    modes = -np.expm1(
-        -np.outer(times, spectrum.rates)
-    ) / spectrum.rates
+    modes = -np.expm1(-np.outer(times, spectrum.rates)) / spectrum.rates
     observed = modes @ spectrum.weights
     exact = times ** (1.0 - alpha) / gamma(2.0 - alpha)
     return float(np.max(np.abs(observed / exact - 1.0)))

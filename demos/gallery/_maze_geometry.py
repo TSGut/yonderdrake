@@ -58,11 +58,7 @@ def square_cell_maze(
     generator = np.random.default_rng(seed)
     origin = (0, 0)
     edges: list[tuple[Cell, Cell]] = []
-    adjacency = {
-        (column, row): []
-        for row in range(rows)
-        for column in range(columns)
-    }
+    adjacency = {(column, row): [] for row in range(rows) for column in range(columns)}
     parent = {cell: cell for cell in adjacency}
 
     def root(cell: Cell) -> Cell:
@@ -119,9 +115,7 @@ def square_cell_maze(
             room_width,
         )
         for point in (
-            centre((column, row))
-            for row in range(rows)
-            for column in range(columns)
+            centre((column, row)) for row in range(rows) for column in range(columns)
         )
     )
     passages = []

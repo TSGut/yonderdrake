@@ -450,8 +450,7 @@ def main() -> None:
     available = [(path, plot) for path, plot in plotters if path.is_file()]
     if not available:
         parser.error(
-            "no benchmark CSV found: "
-            + ", ".join(str(path) for path, _ in plotters)
+            "no benchmark CSV found: " + ", ".join(str(path) for path, _ in plotters)
         )
     for csv_path, _ in plotters:
         if not csv_path.is_file():

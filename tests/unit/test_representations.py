@@ -458,6 +458,8 @@ def test_specialized_representation_checkpoint_metadata(representation) -> None:
     changed["rate_scale"] = 2.0
     with pytest.raises(ValueError, match="does not match"):
         validate_checkpoint_representation(changed, representation, 0.4)
+
+
 @pytest.mark.unit
 def test_representation_module_has_no_firedrake_dependency() -> None:
     code = (

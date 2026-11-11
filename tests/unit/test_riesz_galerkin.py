@@ -32,9 +32,7 @@ from yonderdrake.riesz.triangle_action import (
     combine_polynomials,
 )
 
-COORDINATES = np.array(
-    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
-)
+COORDINATES = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
 CELLS = np.array([[0, 1, 3], [1, 2, 3]])
 CG2_COORDINATES = np.array(
     [
@@ -122,8 +120,8 @@ def independent_oracle_action(
         weights = geometry.reference_jacobian * rule.weights
         for point, weight in zip(points, weights, strict=True):
             action = piecewise_action_oracle(pieces, point, order)
-            result[cell] += weight * action * np.array(
-                [polynomial(point) for polynomial in basis]
+            result[cell] += (
+                weight * action * np.array([polynomial(point) for polynomial in basis])
             )
     return result
 
@@ -142,7 +140,7 @@ def _simplex_monomial_moments(
     for exponents in product(range(degree + 1), repeat=dimension + 1):
         if sum(exponents) > degree:
             continue
-        integrand = np.prod(rule.barycentric**np.asarray(exponents), axis=1)
+        integrand = np.prod(rule.barycentric ** np.asarray(exponents), axis=1)
         quadrature = float(np.sum(rule.weights * integrand))
         exact = np.prod([factorial(a) for a in exponents]) / factorial(
             sum(exponents) + dimension
@@ -420,6 +418,7 @@ def test_edge_quadrature_resolves_nonzero_trace() -> None:
     mesh = RieszMeshData.build(COORDINATES, CELLS)
     coefficients = np.ones(mesh.dimension)
     order = 0.49
+
     # Without a trace the jump is fitted on the exterior edges of the
     # boundary cells, which the facet-fitted wrapper selects per cell.
     def fitted(degree: int) -> FacetFittedQuadrature:
@@ -547,9 +546,7 @@ def test_tetrahedral_dense_and_matrix_free_actions_agree(degree: int) -> None:
     mesh = RieszMeshData.build(
         TETRAHEDRON_COORDINATES,
         TETRAHEDRON_CELLS,
-        dof_coordinates=(
-            None if degree == 1 else TETRAHEDRON_CG2_COORDINATES
-        ),
+        dof_coordinates=(None if degree == 1 else TETRAHEDRON_CG2_COORDINATES),
         cell_dofs=None if degree == 1 else TETRAHEDRON_CG2_CELLS,
         degree=degree,
     )

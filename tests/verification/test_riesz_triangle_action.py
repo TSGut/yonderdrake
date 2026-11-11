@@ -64,13 +64,9 @@ def test_line_integral_orientations_and_singular_limits() -> None:
     forward = line_power_integral(0.2, 1.4, 0.3, 0.5)
     reverse = line_power_integral(1.4, 0.2, 0.3, 0.5)
     assert reverse == pytest.approx(-forward)
-    assert forward == pytest.approx(
-        np.arcsinh(1.4 / 0.3) - np.arcsinh(0.2 / 0.3)
-    )
+    assert forward == pytest.approx(np.arcsinh(1.4 / 0.3) - np.arcsinh(0.2 / 0.3))
     assert np.isinf(line_power_integral(-1.0, 1.0, 0.0, 0.7))
-    assert line_power_integral(1.0, 2.0, 0.0, 0.5) == pytest.approx(
-        np.log(2.0)
-    )
+    assert line_power_integral(1.0, 2.0, 0.0, 0.5) == pytest.approx(np.log(2.0))
 
 
 @pytest.mark.verification
@@ -93,10 +89,7 @@ def test_batched_line_integrals_match_adaptive_quadrature() -> None:
             continue
         expected.append(
             quad(
-                lambda z, distance_value=h: (
-                    distance_value**2 + z**2
-                )
-                ** (-exponent),
+                lambda z, distance_value=h: (distance_value**2 + z**2) ** (-exponent),
                 a,
                 b,
                 epsabs=1.0e-12,
@@ -139,9 +132,7 @@ def test_polynomial_data_and_combinations_are_validated() -> None:
         combine_polynomials([affine], [1.0, 2.0])
     combined = combine_polynomials([affine, quadratic], [2.0, -1.0])
     point = np.array([0.2, 0.3])
-    assert combined(point) == pytest.approx(
-        2.0 * affine(point) - quadratic(point)
-    )
+    assert combined(point) == pytest.approx(2.0 * affine(point) - quadratic(point))
     np.testing.assert_allclose(
         quadratic.gradient_at(point),
         point,
@@ -174,9 +165,7 @@ def test_inside_action_matches_independent_polar_pv(order: float) -> None:
     polynomial = AffinePolynomial(0.7, np.array([0.3, -0.2]))
     point = np.array([0.3, 0.25])
     actual = triangle_affine_action(geometry, polynomial, point, order)
-    expected = float(
-        inside_triangle_polar_oracle(geometry, polynomial, point, order)
-    )
+    expected = float(inside_triangle_polar_oracle(geometry, polynomial, point, order))
     assert actual == pytest.approx(expected, rel=5.0e-9, abs=5.0e-10)
 
 
@@ -271,10 +260,7 @@ def test_scalar_and_batched_action_interfaces_agree() -> None:
     points = np.array([[0.2, 0.3], [1.1, 0.2], [4.0, -2.0]])
     batched = triangle_affine_action_many(geometry, polynomial, points, 0.4)
     scalar = np.array(
-        [
-            triangle_affine_action(geometry, polynomial, point, 0.4)
-            for point in points
-        ]
+        [triangle_affine_action(geometry, polynomial, point, 0.4) for point in points]
     )
     tolerance = 8.0 * np.finfo(float).eps
     np.testing.assert_allclose(batched, scalar, rtol=tolerance, atol=tolerance)
@@ -302,9 +288,7 @@ def test_scalar_and_batched_action_interfaces_agree() -> None:
 def test_batched_boundary_kernel_matches_independent_integrals(
     polynomial: AffinePolynomial | QuadraticPolynomial,
 ) -> None:
-    geometry = TriangleGeometry.from_vertices(
-        [[0.0, 0.0], [1.2, 0.1], [0.1, 0.9]]
-    )
+    geometry = TriangleGeometry.from_vertices([[0.0, 0.0], [1.2, 0.1], [0.1, 0.9]])
     piece = SimplexPiece(geometry, polynomial)
     points = np.array([[0.2, 0.3], [1.1, 0.2], [4.0, -2.0]])
     order = 0.4
@@ -427,6 +411,4 @@ def test_zero_trace_interface_actions_remain_finite_below_half_order() -> None:
         np.zeros((2, 2)),
     )
     assert np.isfinite(triangle_affine_action(geometry, affine, point, 0.2))
-    assert np.isfinite(
-        triangle_quadratic_action(geometry, quadratic, point, 0.2)
-    )
+    assert np.isfinite(triangle_quadratic_action(geometry, quadratic, point, 0.2))

@@ -140,8 +140,7 @@ def test_three_dimensional_boundary_route_follows_source_evaluation(
         return np.zeros(points.shape[0])
 
     monkeypatch.setattr(
-        "yonderdrake.riesz.tetrahedron_action."
-        "_tetrahedron_piece_action_many_unchecked",
+        "yonderdrake.riesz.tetrahedron_action._tetrahedron_piece_action_many_unchecked",
         fake_action,
     )
     evaluator = SourceActionEvaluator(3, 0.4, mode, 8)

@@ -77,9 +77,7 @@ def test_fixed_laplacian_outside_fractional_marker(
 
     fractional_value = marker(u, alpha)
     residual = (
-        damping
-        * fd.inner(fd.grad(fractional_value), fd.grad(test))
-        * fd.dx
+        damping * fd.inner(fd.grad(fractional_value), fd.grad(test)) * fd.dx
         + reaction * fd.inner(u, test) * fd.dx
     )
     stepper = TimeMemoryStepper(
@@ -94,9 +92,7 @@ def test_fixed_laplacian_outside_fractional_marker(
     )
     stepper.advance()
 
-    stiffness = float(
-        fd.assemble(fd.inner(fd.grad(initial), fd.grad(initial)) * fd.dx)
-    )
+    stiffness = float(fd.assemble(fd.inner(fd.grad(initial), fd.grad(initial)) * fd.dx))
     mass = float(fd.assemble(fd.inner(initial, initial) * fd.dx))
     implicit = implicit_mode_weight(
         representation,
@@ -105,12 +101,12 @@ def test_fixed_laplacian_outside_fractional_marker(
         formulation,
     )
     initial_trace = (
-        step_size ** (-alpha) / gamma(1.0 - alpha)
-        if has_initial_trace
-        else 0.0
+        step_size ** (-alpha) / gamma(1.0 - alpha) if has_initial_trace else 0.0
     )
     expected_amplitude = (
-        damping * stiffness * (implicit - initial_trace)
+        damping
+        * stiffness
+        * (implicit - initial_trace)
         / (damping * stiffness * implicit + reaction * mass)
     )
     expected = initial.copy(deepcopy=True)

@@ -67,8 +67,7 @@ def reference_starting_weights(
                 * mp.power(step, exponent - order)
             )
             uncorrected = mp.fsum(
-                mp.mpf(str(cq_weights[step - sample]))
-                * mp.power(sample, exponent)
+                mp.mpf(str(cq_weights[step - sample])) * mp.power(sample, exponent)
                 for sample in range(1, step + 1)
             )
             right[row] = exact - uncorrected

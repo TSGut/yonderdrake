@@ -58,8 +58,7 @@ orders, each with its own representation:
 
 ```python
 F_layered = sum(
-    b_m * chi_m
-    * fd.inner(fd.grad(CaputoDerivative(u, alpha_m)), fd.grad(v)) * fd.dx
+    b_m * chi_m * fd.inner(fd.grad(CaputoDerivative(u, alpha_m)), fd.grad(v)) * fd.dx
     for b_m, chi_m, alpha_m in materials
 )
 ```

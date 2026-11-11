@@ -23,17 +23,13 @@ def main() -> None:
     mesh = UnitSquareMesh(16, 16)
     space = FunctionSpace(mesh, "CG", 1)
     x = SpatialCoordinate(mesh)
-    u = Function(space, name="solution").interpolate(
-        sin(pi * x[0]) * sin(pi * x[1])
-    )
+    u = Function(space, name="solution").interpolate(sin(pi * x[0]) * sin(pi * x[1]))
     v = TestFunction(space)
     t = Constant(0.0)
     dt = Constant(0.01)
     bc = DirichletBC(space, 0.0, "on_boundary")
 
-    residual = (
-        inner(CaputoDerivative(u, 0.7), v) + inner(grad(u), grad(v))
-    ) * dx
+    residual = (inner(CaputoDerivative(u, 0.7), v) + inner(grad(u), grad(v))) * dx
     stepper = TimeMemoryStepper(
         residual,
         Diethelm2008(num_modes=64),

@@ -71,9 +71,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
         marker = markers[0]
         is_exponential = isinstance(marker, ExponentialMemoryMarker)
         if marker.field is not u:
-            raise ValueError(
-                "the time-memory marker must wrap the stepper solution u"
-            )
+            raise ValueError("the time-memory marker must wrap the stepper solution u")
         if u.ufl_shape != ():
             raise NotImplementedError(
                 "AuxiliaryODE supports scalar physical fields only"
@@ -99,9 +97,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
         self.u = u
         self.bcs = bcs
         self._space = space
-        self._parameter_operand = (
-            marker.decay_rate if is_exponential else marker.alpha
-        )
+        self._parameter_operand = marker.decay_rate if is_exponential else marker.alpha
         self._operator_kind = (
             "exponential_memory"
             if is_exponential
@@ -204,9 +200,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
             physical_increment = (physical - self._previous) / self.dt
             if formulation.scheme == "backward_euler":
                 mode_equation = (
-                    derivative_term
-                    + float(rate) * mode
-                    - physical_increment
+                    derivative_term + float(rate) * mode - physical_increment
                 )
             else:
                 mode_equation = (
@@ -335,9 +329,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
 
     @property
     def history(self) -> tuple[Any, ...]:
-        return tuple(
-            mode.copy(deepcopy=True) for mode in self._state.subfunctions[1:]
-        )
+        return tuple(mode.copy(deepcopy=True) for mode in self._state.subfunctions[1:])
 
     @property
     def transformed_residual(self) -> Any:
@@ -397,12 +389,14 @@ class AuxiliaryODEStepper(StepperLifecycle):
             },
             representations=[dict(self._representation_description)],
         )
-        payload.update({
-            "lower_limit": self._lower_limit,
-            "time": float(self.t),
-            "dt": float(self.dt),
-            "stats": self.solver_stats(),
-        })
+        payload.update(
+            {
+                "lower_limit": self._lower_limit,
+                "time": float(self.t),
+                "dt": float(self.dt),
+                "stats": self.solver_stats(),
+            }
+        )
         return payload
 
     def checkpoint_state(self) -> dict[str, Any]:
@@ -412,8 +406,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
                 "physical": self.u.dat.data_ro.tolist(),
                 "initial": self._initial.dat.data_ro.tolist(),
                 "modes": [
-                    mode.dat.data_ro.tolist()
-                    for mode in self._state.subfunctions[1:]
+                    mode.dat.data_ro.tolist() for mode in self._state.subfunctions[1:]
                 ],
             }
         )
@@ -517,19 +510,20 @@ class AuxiliaryODEStepper(StepperLifecycle):
                 last_step_size = float(last_step_size)
         except (TypeError, ValueError, OverflowError) as error:
             raise ValueError("checkpoint solver statistics are invalid") from error
-        if min(
-            solve_count,
-            failure_count,
-            nonlinear_iterations,
-            linear_iterations,
-        ) < 0:
+        if (
+            min(
+                solve_count,
+                failure_count,
+                nonlinear_iterations,
+                linear_iterations,
+            )
+            < 0
+        ):
             raise ValueError("checkpoint solver statistics must be nonnegative")
         if last_step_size is not None and (
             not isfinite(last_step_size) or last_step_size <= 0.0
         ):
-            raise ValueError(
-                "checkpoint last step size must be finite and positive"
-            )
+            raise ValueError("checkpoint last step size must be finite and positive")
 
         self.u.dat.data[:] = physical
         self._initial.dat.data[:] = initial

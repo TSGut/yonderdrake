@@ -14,10 +14,7 @@ def maximum_kernel_error(representation, alpha: float) -> float:
     spectrum = representation.spectrum(alpha)
     times = np.logspace(-3.0, 3.0, 121)
     observed = np.array(
-        [
-            np.dot(spectrum.weights, np.exp(-spectrum.rates * time))
-            for time in times
-        ]
+        [np.dot(spectrum.weights, np.exp(-spectrum.rates * time)) for time in times]
     )
     expected = times ** (-alpha) / gamma(1.0 - alpha)
     return float(np.max(np.abs(observed / expected - 1.0)))

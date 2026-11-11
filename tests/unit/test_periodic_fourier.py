@@ -31,12 +31,8 @@ def cell_records(
         dofs = []
         coordinates = []
         for offset in np.ndindex(*(2,) * len(shape)):
-            raw = tuple(
-                lower[axis] + offset[axis] for axis in range(len(shape))
-            )
-            wrapped = tuple(
-                raw[axis] % shape[axis] for axis in range(len(shape))
-            )
+            raw = tuple(lower[axis] + offset[axis] for axis in range(len(shape)))
+            wrapped = tuple(raw[axis] % shape[axis] for axis in range(len(shape)))
             dofs.append(np.ravel_multi_index(wrapped, shape))
             coordinates.append(
                 tuple(

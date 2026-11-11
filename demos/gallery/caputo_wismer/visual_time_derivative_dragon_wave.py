@@ -304,9 +304,7 @@ def main() -> None:
         )
 
     times = [0.0]
-    histories = {
-        name: [p1_snapshot(field)] for name, field in fields.items()
-    }
+    histories = {name: [p1_snapshot(field)] for name, field in fields.items()}
     number_of_steps = round(args.final_time / args.dt)
     for index in range(1, number_of_steps + 1):
         ordinary_solver.solve()

@@ -388,10 +388,7 @@ def main(scenario: str) -> None:
     )
     boundary = CaputoWismerImpedanceBoundary(
         coefficient=1.0
-        / (
-            REGION_PARAMETERS["bath"]["density"]
-            * REGION_PARAMETERS["bath"]["speed"]
-        )
+        / (REGION_PARAMETERS["bath"]["density"] * REGION_PARAMETERS["bath"]["speed"])
     )
     for material_name, materials in model_specs:
         field = fd.Function(space, name=material_name.replace(" ", "_"))
@@ -498,9 +495,7 @@ def main(scenario: str) -> None:
                 "-div(sum_m chi_m/rho_m grad u)"
                 "-sum_m div(b_m chi_m/rho_m grad D_C^alpha_m u)=f"
             ),
-            "boundary_condition": (
-                "partial_n u/rho_b + u_t/(rho_b c_b) = 0"
-            ),
+            "boundary_condition": ("partial_n u/rho_b + u_t/(rho_b c_b) = 0"),
             "dt": args.dt,
             "final_time": args.final_time,
             "fps": args.fps,

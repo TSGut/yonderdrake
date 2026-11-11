@@ -172,9 +172,7 @@ def _alikhanov_b_coefficient(alpha: float, lag: int) -> float:
         if degree > 1 and degree % 2 == 0:
             term -= first_binomial * power
         elif degree > 1:
-            term += (
-                2.0 * center / second_power * second_binomial * power
-            )
+            term += 2.0 * center / second_power * second_binomial * power
         scaled += term
         if degree > 12 and abs(term) <= 2.0e-17 * max(abs(scaled), 1.0):
             break
@@ -196,9 +194,7 @@ def _alikhanov_increment_weights(alpha: float, step: int) -> np.ndarray:
     upper = lags[1:] + sigma
     lower = lags[1:] - 1.0 + sigma
     power = 1.0 - alpha
-    a[1:] = np.power(upper, power) * (
-        -np.expm1(power * np.log(lower / upper))
-    )
+    a[1:] = np.power(upper, power) * (-np.expm1(power * np.log(lower / upper)))
     b = np.zeros(level + 1, dtype=np.float64)
     b[1:] = np.asarray(
         [_alikhanov_b_coefficient(alpha, lag) for lag in range(1, level + 1)],
@@ -263,8 +259,7 @@ class FullHistoryStepper(StepperLifecycle):
             )
         if any(marker.field is not u for marker in markers):
             raise ValueError(
-                "every fractional derivative marker must wrap "
-                "the stepper solution u"
+                "every fractional derivative marker must wrap the stepper solution u"
             )
         element = u.function_space().ufl_element()
         if element.family() not in _CONTINUOUS_LAGRANGE:
@@ -398,8 +393,7 @@ class FullHistoryStepper(StepperLifecycle):
 
     def _read_alphas(self) -> tuple[float, ...]:
         return tuple(
-            read_marker_parameter(operand, "caputo")
-            for operand in self._alpha_operands
+            read_marker_parameter(operand, "caputo") for operand in self._alpha_operands
         )
 
     @staticmethod
@@ -482,10 +476,9 @@ class FullHistoryStepper(StepperLifecycle):
             raise
 
         self._ensure_history_capacity(self._history_count + 1)
-        self._history_values[self._history_count] = (
-            self.u.dat.data_ro.reshape(-1)
-            - self._previous.dat.data_ro.reshape(-1)
-        )
+        self._history_values[self._history_count] = self.u.dat.data_ro.reshape(
+            -1
+        ) - self._previous.dat.data_ro.reshape(-1)
         self._history_count += 1
         self._times.append(target)
         self._previous.assign(self.u)
@@ -551,18 +544,19 @@ class FullHistoryStepper(StepperLifecycle):
             operator_kinds=self._operator_kinds,
             parameters=self.alphas,
             representations=[
-                self.representation.describe(alpha)
-                for alpha in self.alphas
+                self.representation.describe(alpha) for alpha in self.alphas
             ],
             formulation=self._formulation_metadata(),
         )
-        payload.update({
-            "times": self._times,
-            "history_count": self._history_count,
-            "time": current,
-            "dt": float(self.dt),
-            "stats": self.solver_stats(),
-        })
+        payload.update(
+            {
+                "times": self._times,
+                "history_count": self._history_count,
+                "time": current,
+                "dt": float(self.dt),
+                "stats": self.solver_stats(),
+            }
+        )
         return payload
 
     def checkpoint_state(self) -> dict[str, Any]:
@@ -573,9 +567,7 @@ class FullHistoryStepper(StepperLifecycle):
                 "initial": self._initial.dat.data_ro.tolist(),
                 "previous": self._previous.dat.data_ro.tolist(),
                 "increments": [
-                    self._history_values[index]
-                    .reshape(self._local_shape)
-                    .tolist()
+                    self._history_values[index].reshape(self._local_shape).tolist()
                     for index in range(self._history_count)
                 ],
             }
@@ -728,9 +720,7 @@ class FullHistoryStepper(StepperLifecycle):
         if last_step_size is not None and (
             not isfinite(last_step_size) or last_step_size <= 0.0
         ):
-            raise ValueError(
-                "checkpoint last step size must be finite and positive"
-            )
+            raise ValueError("checkpoint last step size must be finite and positive")
 
         self.u.dat.data[:] = physical
         self._initial.dat.data[:] = initial
@@ -788,9 +778,7 @@ class LubichCQStepper(FullHistoryStepper):
         if self._uniform_step_size is None:
             self._uniform_step_size = step_size
         elif not self._same_time(step_size, self._uniform_step_size):
-            raise ValueError(
-                "LubichCQ requires a uniform time step"
-            )
+            raise ValueError("LubichCQ requires a uniform time step")
 
         step = self._history_count + 1
         corrections = self.representation.num_corrections
@@ -834,9 +822,7 @@ class LubichCQStepper(FullHistoryStepper):
         stats.update(
             {
                 "history_method": self.representation.order,
-                "num_starting_corrections": (
-                    self.representation.num_corrections
-                ),
+                "num_starting_corrections": (self.representation.num_corrections),
                 "work_class": "O(N^2) total",
                 "storage_class": "O(N) fields",
             }
@@ -937,9 +923,7 @@ class AlikhanovL21SigmaStepper(FullHistoryStepper):
 
     def _validate_checkpoint_times(self, times: list[float]) -> None:
         if len(times) > 1 and _uniform_width(times) is None:
-            raise ValueError(
-                "AlikhanovL21Sigma checkpoint steps are not uniform"
-            )
+            raise ValueError("AlikhanovL21Sigma checkpoint steps are not uniform")
 
     def restore_checkpoint(self, state: dict[str, Any]) -> None:
         super().restore_checkpoint(state)

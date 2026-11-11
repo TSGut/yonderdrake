@@ -88,11 +88,7 @@ def main() -> None:
     )
     space = fd.FunctionSpace(mesh, "CG", 1)
     x, y, z = fd.SpatialCoordinate(mesh)
-    preload_expression = (
-        0.08
-        + 0.018 * x / major_radius
-        + 0.025 * z / minor_radius
-    )
+    preload_expression = 0.08 + 0.018 * x / major_radius + 0.025 * z / minor_radius
     model_names = ("Classical", "Caputo", "Riemann–Liouville")
     fields = {
         name: fd.Function(space, name=name).interpolate(preload_expression)
@@ -111,14 +107,10 @@ def main() -> None:
 
     ordinary_previous = fields["Classical"].copy(deepcopy=True)
     ordinary_test = fd.TestFunction(space)
-    ordinary_residual = (
-        fd.inner(
-            (fields["Classical"] - ordinary_previous) / step_size,
-            ordinary_test,
-        )
-        * fd.dx
-        + spatial_residual(fields["Classical"], ordinary_test)
-    )
+    ordinary_residual = fd.inner(
+        (fields["Classical"] - ordinary_previous) / step_size,
+        ordinary_test,
+    ) * fd.dx + spatial_residual(fields["Classical"], ordinary_test)
     solver_parameters = {"ksp_type": "preonly", "pc_type": "lu"}
     fractional_residuals = {}
     for name, marker in (
@@ -126,10 +118,9 @@ def main() -> None:
         ("Riemann–Liouville", RiemannLiouvilleDerivative),
     ):
         test = fd.TestFunction(space)
-        fractional_residuals[name] = (
-            fd.inner(marker(fields[name], alpha), test) * fd.dx
-            + spatial_residual(fields[name], test)
-        )
+        fractional_residuals[name] = fd.inner(
+            marker(fields[name], alpha), test
+        ) * fd.dx + spatial_residual(fields[name], test)
     fractional_steppers = {}
     for name in ("Caputo", "Riemann–Liouville"):
         fractional_steppers[name] = TimeMemoryStepper(
@@ -182,8 +173,7 @@ def main() -> None:
 
     times = [0.0]
     histories = {
-        name: [np.asarray(field.dat.data_ro).copy()]
-        for name, field in fields.items()
+        name: [np.asarray(field.dat.data_ro).copy()] for name, field in fields.items()
     }
     sensor_histories = {
         name: [[histories[name][0][index] for index in sensor_indices]]
@@ -207,11 +197,7 @@ def main() -> None:
             minor_radius,
         )
         laser = beam_power * fd.exp(
-            -(
-                (x - center[0]) ** 2
-                + (y - center[1]) ** 2
-                + (z - center[2]) ** 2
-            )
+            -((x - center[0]) ** 2 + (y - center[1]) ** 2 + (z - center[2]) ** 2)
             / beam_width**2
         )
         source.interpolate(laser)
@@ -225,17 +211,11 @@ def main() -> None:
         for name, field in fields.items():
             values = np.asarray(field.dat.data_ro).copy()
             histories[name].append(values)
-            sensor_histories[name].append(
-                [values[item] for item in sensor_indices]
-            )
+            sensor_histories[name].append([values[item] for item in sensor_indices])
 
-    history_arrays = {
-        name: np.asarray(values)
-        for name, values in histories.items()
-    }
+    history_arrays = {name: np.asarray(values) for name, values in histories.items()}
     sensor_arrays = {
-        name: np.asarray(values)
-        for name, values in sensor_histories.items()
+        name: np.asarray(values) for name, values in sensor_histories.items()
     }
     centers_array = np.asarray(centers)
     display_centers = 1.012 * centers_array
@@ -303,9 +283,7 @@ def main() -> None:
     sensor_lines = []
     sensor_colors = (TEAL, CORAL, GOLD)
     row_colors = (INK, TEAL, CORAL)
-    for row, (name, row_color) in enumerate(
-        zip(model_names, row_colors, strict=True)
-    ):
+    for row, (name, row_color) in enumerate(zip(model_names, row_colors, strict=True)):
         surface_axis = movie_figure.add_subplot(
             movie_grid[row, 0],
             projection="3d",
@@ -322,10 +300,8 @@ def main() -> None:
             vmin=0.0,
             vmax=value_max,
         )
-        surface.set_array(
-            np.mean(history_arrays[name][0][cells], axis=1)
-        )
-        path_line, = surface_axis.plot(
+        surface.set_array(np.mean(history_arrays[name][0][cells], axis=1))
+        (path_line,) = surface_axis.plot(
             [],
             [],
             [],
@@ -368,7 +344,7 @@ def main() -> None:
 
         row_sensor_lines = []
         for sensor_index, color in enumerate(sensor_colors):
-            line, = sensor_axis.plot(
+            (line,) = sensor_axis.plot(
                 [],
                 [],
                 color=color,
@@ -443,9 +419,7 @@ def main() -> None:
         artists = []
         rotation = 360.0 * frame / max(1, len(times) - 1)
         for row, name in enumerate(model_names):
-            surfaces[row].set_array(
-                np.mean(history_arrays[name][frame][cells], axis=1)
-            )
+            surfaces[row].set_array(np.mean(history_arrays[name][frame][cells], axis=1))
             surfaces[row].set_clim(0.0, value_max)
             surface_axes[row].view_init(
                 elev=58 + rotation,

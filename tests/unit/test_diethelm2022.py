@@ -25,9 +25,7 @@ def maximum_linear_caputo_error(
     """Compare the modes with the exact Caputo derivative of y(t) = t."""
     spectrum = representation.spectrum(alpha)
     times = np.logspace(-2.0, 2.0, 81)
-    mode_values = -np.expm1(
-        -np.outer(times, spectrum.rates)
-    ) / spectrum.rates
+    mode_values = -np.expm1(-np.outer(times, spectrum.rates)) / spectrum.rates
     observed = mode_values @ spectrum.weights
     expected = times ** (1.0 - alpha) / gamma(2.0 - alpha)
     return float(np.max(np.abs(observed / expected - 1.0)))
@@ -83,10 +81,7 @@ def test_explicit_simpson_coefficients_match_the_real_line_density() -> None:
     np.testing.assert_allclose(spectrum.rates, np.exp(nodes))
     np.testing.assert_allclose(
         spectrum.weights,
-        (spacing / 3.0)
-        * factors
-        * (sin(pi * alpha) / pi)
-        * np.exp(alpha * nodes),
+        (spacing / 3.0) * factors * (sin(pi * alpha) / pi) * np.exp(alpha * nodes),
     )
     assert spectrum.metadata["quadrature"] == "composite-simpson"
 
@@ -137,10 +132,7 @@ def test_gauss_laguerre_coefficients_match_published_construction() -> None:
     positive_rates = np.exp(nodes / (1.0 - alpha))
     negative_weights = coefficient * laguerre_weights / alpha
     positive_weights = (
-        coefficient
-        * laguerre_weights
-        * np.exp(nodes / (1.0 - alpha))
-        / (1.0 - alpha)
+        coefficient * laguerre_weights * np.exp(nodes / (1.0 - alpha)) / (1.0 - alpha)
     )
 
     representation = Diethelm2022(
@@ -178,9 +170,7 @@ def test_gauss_laguerre_power_identity(alpha: float) -> None:
         32,
         quadrature="gauss-laguerre",
     ).spectrum(alpha)
-    observed = np.sum(
-        spectrum.weights * -np.expm1(-spectrum.rates) / spectrum.rates
-    )
+    observed = np.sum(spectrum.weights * -np.expm1(-spectrum.rates) / spectrum.rates)
     exact = 1.0 / gamma(2.0 - alpha)
     assert abs(observed / exact - 1.0) < 3.0e-3
 
@@ -234,14 +224,8 @@ def test_automatic_radius_balances_tail_and_grid_error() -> None:
     strict_metadata = strict.spectrum(alpha).metadata
     refined_metadata = refined.spectrum(alpha).metadata
     larger_metadata = larger_solution.spectrum(alpha).metadata
-    assert (
-        strict_metadata["truncation_radius"]
-        > loose_metadata["truncation_radius"]
-    )
-    assert (
-        larger_metadata["truncation_radius"]
-        > loose_metadata["truncation_radius"]
-    )
+    assert strict_metadata["truncation_radius"] > loose_metadata["truncation_radius"]
+    assert larger_metadata["truncation_radius"] > loose_metadata["truncation_radius"]
     assert (
         refined_metadata["estimated_total_bound"]
         < strict_metadata["estimated_total_bound"]
@@ -254,10 +238,7 @@ def test_automatic_radius_balances_tail_and_grid_error() -> None:
         + strict_metadata["estimated_discretization_bound"]
     )
     assert loose_metadata["truncation_radius_source"] == "target_error"
-    assert (
-        strict_metadata["truncation_radius_source"]
-        == "balanced_tail_and_grid"
-    )
+    assert strict_metadata["truncation_radius_source"] == "balanced_tail_and_grid"
     assert refined_metadata["truncation_radius_source"] == "target_error"
 
 

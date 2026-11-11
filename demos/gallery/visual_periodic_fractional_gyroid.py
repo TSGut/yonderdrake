@@ -92,9 +92,7 @@ def _isosurface(
         for tetrahedron in _TETRAHEDRA:
             indices = np.asarray(tetrahedron)
             tetrahedron_values = corner_values[indices]
-            if np.all(tetrahedron_values >= 0.0) or np.all(
-                tetrahedron_values < 0.0
-            ):
+            if np.all(tetrahedron_values >= 0.0) or np.all(tetrahedron_values < 0.0):
                 continue
             tetrahedron_points = corner_points[indices]
             crossings = []
@@ -106,8 +104,7 @@ def _isosurface(
                 fraction = start_value / (start_value - end_value)
                 crossings.append(
                     tetrahedron_points[start]
-                    + fraction
-                    * (tetrahedron_points[end] - tetrahedron_points[start])
+                    + fraction * (tetrahedron_points[end] - tetrahedron_points[start])
                 )
             if len(crossings) == 3:
                 triangles.append(np.asarray(crossings))
@@ -151,21 +148,13 @@ def _simulate(args: argparse.Namespace, destination: Path) -> tuple[GyroidData, 
     )
     space = fd.FunctionSpace(mesh, "Q", 1)
     x, y, z = fd.SpatialCoordinate(mesh)
-    base = (
-        fd.sin(x) * fd.cos(y)
-        + fd.sin(y) * fd.cos(z)
-        + fd.sin(z) * fd.cos(x)
-    )
+    base = fd.sin(x) * fd.cos(y) + fd.sin(y) * fd.cos(z) + fd.sin(z) * fd.cos(x)
     middle = (
         fd.sin(2.0 * x + 0.35) * fd.cos(y)
         + fd.sin(2.0 * y - 0.45) * fd.cos(z)
         + fd.sin(2.0 * z + 0.65) * fd.cos(x)
     )
-    fine = (
-        fd.cos(3.0 * x - 0.2)
-        * fd.sin(2.0 * y + 0.4)
-        * fd.cos(z + 0.3)
-    )
+    fine = fd.cos(3.0 * x - 0.2) * fd.sin(2.0 * y + 0.4) * fd.cos(z + 0.3)
     initial_expression = base + 0.48 * middle + 0.30 * fine
     orders = tuple(float(order) for order in args.orders)
     model_names = tuple(f"s={order:.2f}" for order in orders)
@@ -185,8 +174,10 @@ def _simulate(args: argparse.Namespace, destination: Path) -> tuple[GyroidData, 
     for count, length in zip(grid.shape, grid.lengths, strict=True):
         wave_numbers = 2.0 * np.pi * np.fft.fftfreq(count, d=length / count)
         maximum_wave_number_squared += float(np.max(wave_numbers**2))
-    stability_number = args.dt * args.diffusivity * max(
-        maximum_wave_number_squared**order for order in orders
+    stability_number = (
+        args.dt
+        * args.diffusivity
+        * max(maximum_wave_number_squared**order for order in orders)
     )
     if stability_number > 1.0:
         maximum_dt = 1.0 / (
@@ -210,9 +201,7 @@ def _simulate(args: argparse.Namespace, destination: Path) -> tuple[GyroidData, 
         ).tolist()
     )
     times = [0.0]
-    histories = {
-        name: [_logical_values(state, grid)] for name, state in states.items()
-    }
+    histories = {name: [_logical_values(state, grid)] for name, state in states.items()}
     for step in range(1, number_of_steps + 1):
         for name, state in states.items():
             action = fd.assemble(operators[name])
@@ -229,9 +218,7 @@ def _simulate(args: argparse.Namespace, destination: Path) -> tuple[GyroidData, 
     logical_coordinates = np.column_stack(
         [coordinate.reshape(-1) for coordinate in np.meshgrid(*axes, indexing="ij")]
     )
-    history_arrays = {
-        name: np.asarray(history) for name, history in histories.items()
-    }
+    history_arrays = {name: np.asarray(history) for name, history in histories.items()}
     metadata = {
         "demo": "periodic-fractional-gyroid",
         "equation": "partial_t u + kappa (-Delta_periodic)^s u = 0",
@@ -275,8 +262,7 @@ def _simulate(args: argparse.Namespace, destination: Path) -> tuple[GyroidData, 
             orders=orders,
             metadata=metadata,
             diagnostics={
-                name: operator.diagnostics()
-                for name, operator in operators.items()
+                name: operator.diagnostics() for name, operator in operators.items()
             },
         ),
         data_path,
@@ -296,10 +282,7 @@ def _load(path: Path) -> GyroidData:
     return GyroidData(
         times=saved.times,
         coordinates=saved.coordinates,
-        fields={
-            name: saved.fields[name].reshape((-1, *shape))
-            for name in model_names
-        },
+        fields={name: saved.fields[name].reshape((-1, *shape)) for name in model_names},
         shape=shape,
         lengths=lengths,
         orders=orders,

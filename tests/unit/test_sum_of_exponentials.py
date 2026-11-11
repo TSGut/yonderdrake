@@ -88,13 +88,9 @@ def _jiang_dimensionless_errors(
     caputo_weights = alpha * all_power_weights / (all_rates * gamma(1.0 - alpha))
     times = np.geomspace(time_ratio, 1.0, 2049)
     exponentials = np.exp(-np.outer(times, all_rates))
-    power_error = np.max(
-        np.abs(times ** (-beta) - exponentials @ all_power_weights)
-    )
+    power_error = np.max(np.abs(times ** (-beta) - exponentials @ all_power_weights))
     caputo_error = np.max(
-        np.abs(
-            times ** (-alpha) / gamma(1.0 - alpha) - exponentials @ caputo_weights
-        )
+        np.abs(times ** (-alpha) / gamma(1.0 - alpha) - exponentials @ caputo_weights)
     )
     return float(power_error), float(caputo_error)
 
@@ -201,9 +197,8 @@ def test_sum_of_exponentials_power_identity_has_l1_accuracy() -> None:
     for step in range(1, 101):
         time = step * step_size
         value = time * time
-        observed = (
-            np.dot(spectrum.weights * decay, modes)
-            + implicit * (value - previous)
+        observed = np.dot(spectrum.weights * decay, modes) + implicit * (
+            value - previous
         )
         exact = 2.0 * time ** (2.0 - alpha) / gamma(3.0 - alpha)
         maximum_error = max(maximum_error, abs(observed - exact))

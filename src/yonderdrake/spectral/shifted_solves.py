@@ -36,9 +36,7 @@ class ShiftedSolveManager:
         self._mass_matrix = fd.assemble(self._mass_form, bcs=bcs)
         self._natural_neumann = not bcs
         self._minimum_neumann_shift = 1.0e-12
-        self._volume = float(
-            fd.assemble(fd.Constant(1.0) * fd.dx(domain=space.mesh()))
-        )
+        self._volume = float(fd.assemble(fd.Constant(1.0) * fd.dx(domain=space.mesh())))
         # Reused action buffers.
         self._source = fd.Function(space, name="spectral_source")
         self._mass_action_form = fd.inner(self._source, test) * fd.dx
@@ -49,10 +47,13 @@ class ShiftedSolveManager:
         self._stiffness_rhs = fd.Cofunction(space.dual())
         self._mass_solver: Any = None
         self._solvers: list[Any] = []
-        self._stream_data: tuple[
-            tuple[Any, Any, Any, Any],
-            tuple[Any, Any, Any, Any],
-        ] | None = None
+        self._stream_data: (
+            tuple[
+                tuple[Any, Any, Any, Any],
+                tuple[Any, Any, Any, Any],
+            ]
+            | None
+        ) = None
         if shift_cache == "all":
             for log_shift in quadrature.log_shifts:
                 y = float(log_shift)
@@ -78,8 +79,7 @@ class ShiftedSolveManager:
         else:
             negative_coefficient = fd.Constant(1.0)
             negative_form = (
-                self._stiffness_form
-                + negative_coefficient * self._mass_form
+                self._stiffness_form + negative_coefficient * self._mass_form
             )
             negative_matrix = fd.assemble(negative_form, bcs=bcs)
             negative_solver = fd.LinearSolver(
@@ -88,8 +88,7 @@ class ShiftedSolveManager:
             )
             positive_coefficient = fd.Constant(1.0)
             positive_form = (
-                self._mass_form
-                + positive_coefficient * self._stiffness_form
+                self._mass_form + positive_coefficient * self._stiffness_form
             )
             positive_matrix = fd.assemble(positive_form, bcs=bcs)
             positive_solver = fd.LinearSolver(
@@ -175,10 +174,7 @@ class ShiftedSolveManager:
             if y <= 0.0:
                 shift = exp(y)
                 self._term.assign(self._source)
-                if not (
-                    self._natural_neumann
-                    and shift < self._minimum_neumann_shift
-                ):
+                if not (self._natural_neumann and shift < self._minimum_neumann_shift):
                     solver = (
                         self._solvers[index]
                         if self._stream_data is None
@@ -227,19 +223,13 @@ class ShiftedSolveManager:
             "num_nodes": self.quadrature.num_nodes,
             "step": self.quadrature.step,
             "log_shifts": self.quadrature.log_shifts.copy(),
-            "requested_truncation_target": (
-                self.quadrature.truncation_target
-            ),
+            "requested_truncation_target": (self.quadrature.truncation_target),
             "effective_truncation_target": (
                 self.quadrature.effective_truncation_target
             ),
-            "estimated_model_error": (
-                self.quadrature.estimated_model_error
-            ),
+            "estimated_model_error": (self.quadrature.estimated_model_error),
             "shift_cache": self.shift_cache,
-            "cached_shift_solvers": sum(
-                solver is not None for solver in self._solvers
-            ),
+            "cached_shift_solvers": sum(solver is not None for solver in self._solvers),
             "matrix_setups": (
                 sum(solver is not None for solver in self._solvers) + 1
                 if self._stream_data is None
@@ -249,14 +239,10 @@ class ShiftedSolveManager:
             "applications": self.apply_count,
             "shift_solves": self.shift_solve_count,
             "minimum_neumann_shift": (
-                self._minimum_neumann_shift
-                if self._natural_neumann
-                else None
+                self._minimum_neumann_shift if self._natural_neumann else None
             ),
             "cache_reuses": (
-                max(0, self.apply_count - 1)
-                if self._stream_data is None
-                else 0
+                max(0, self.apply_count - 1) if self._stream_data is None else 0
             ),
             "mass_solver_parameters": dict(self.mass_solver_parameters),
         }
