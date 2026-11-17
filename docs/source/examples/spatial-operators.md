@@ -162,8 +162,8 @@ that script measured the following times at the default target degree:
 
 In 3D, follow these rules:
 
-- Assemble once with `dense` or `hmatrix` and reuse the operator across
-  timesteps.
+- Assemble once and reuse the operator across timesteps: with `dense` when
+  its $N^2$ matrix fits in memory, otherwise with `hmatrix`.
 - Use 3D for verification and small problems. The `hmatrix` backend
   compresses the interaction of well-separated cells. It does not reduce the
   cost of one kernel evaluation.

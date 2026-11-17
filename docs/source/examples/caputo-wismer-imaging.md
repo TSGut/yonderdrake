@@ -273,7 +273,7 @@ from yonderdrake.applications import (
 problem = CaputoWismerInverseProblem(
     model,
     data,
-    regularization=1.0e-6,
+    regularization=1.0e-2,
 )
 result = problem.solve(
     max_iterations=100,
@@ -294,6 +294,11 @@ scaled adjoint image and enforces positivity by default. The optimizer is
 BLMVM of PETSc TAO with positivity and LMVM without, on every number of MPI
 ranks. It stops when the gradient meets the tolerance `1e-5` or after 100
 iterations. Set `tolerance` and `max_iterations` to change either.
+
+The misfit is not scaled by the size of the data, so the best `regularization`
+depends on it. The default `1e-2` gave the smallest image error on the two
+gallery problems. On the BrainWeb problem with 2% noise, `1e-6` gave more than
+twice the error.
 
 The result records convergence, the objective history, the function
 evaluations, and the forward and adjoint timings.

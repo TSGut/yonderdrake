@@ -104,8 +104,14 @@ near and far split. `hybrid` uses:
 | Assembly | Storage | Parallel | Use |
 | --- | --- | --- | --- |
 | `matfree` (default) | no $N^2$ matrix, replicated source geometry | serial or MPI | general use, $O(N^2)$ work for each application |
-| `hmatrix` | dense near blocks, low-rank far factors | serial or MPI | larger problems |
-| `dense` | $N^2$ weak entries | serial | reference |
+| `hmatrix` | dense near blocks, low-rank far factors | serial or MPI | many applications when the $N^2$ matrix does not fit in memory |
+| `dense` | $N^2$ weak entries | serial | many applications when the $N^2$ matrix fits in memory |
+
+When the dense matrix fits, `dense` builds and applies faster than `hmatrix`.
+In 2D, up to 6498 unknowns on one laptop core, the `hmatrix` build took 1.9 to
+7 times as long as the dense build, and each application was 50 to 700 times
+slower. At 6498 unknowns `hmatrix` used about 6 times less memory than dense
+would need (about 14 GB).
 
 `hmatrix` compresses admissible far-field blocks with adaptive cross
 approximation (ACA), following

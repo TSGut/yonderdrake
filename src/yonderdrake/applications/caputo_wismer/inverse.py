@@ -112,8 +112,9 @@ class CaputoWismerInverseProblem:
     sensor_data : numpy.ndarray
         The data :math:`d`: finite values of shape
         ``(num_steps + 1, num_sensors)``.
-    regularization : float, default 1e-6
-        The weight :math:`\lambda`, finite and at least 0.
+    regularization : float, default 1e-2
+        The weight :math:`\lambda`, finite and at least 0. The objective is
+        not scaled by the size of the data, so the best weight depends on it.
 
     Attributes
     ----------
@@ -145,7 +146,7 @@ class CaputoWismerInverseProblem:
         model: CaputoWismerModel,
         sensor_data: Any,
         *,
-        regularization: float = 1.0e-6,
+        regularization: float = 1.0e-2,
     ) -> None:
         self.sensor_data = _sensor_data(model, sensor_data)
         self.model = model
@@ -498,7 +499,7 @@ def reconstruct_initial_pressure(
     sensor_data: Any,
     *,
     method: ReconstructionMethod = "kaltenbacher",
-    regularization: float = 1.0e-6,
+    regularization: float = 1.0e-2,
     initial_guess: Any = None,
     max_iterations: int = 100,
     tolerance: float = 1.0e-5,
@@ -522,7 +523,7 @@ def reconstruct_initial_pressure(
         ``'adjoint'`` applies the transpose of the model once to the data with
         trapezoidal time weights. ``'time_reversal'`` calls
         :func:`~yonderdrake.applications.time_reverse_sensor_data`.
-    regularization : float, default 1e-6
+    regularization : float, default 1e-2
         For ``'kaltenbacher'``: the weight of the regularization term.
     initial_guess : firedrake.Function, optional
         For ``'kaltenbacher'``: the first iterate.

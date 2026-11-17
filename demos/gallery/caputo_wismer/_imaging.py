@@ -18,7 +18,7 @@ def reconstruct_sensor_data(
     sensor_data: np.ndarray,
     *,
     method: Literal["kaltenbacher", "time_reversal"] = "kaltenbacher",
-    regularization: float = 1.0e-6,
+    regularization: float = 1.0e-2,
     max_iterations: int = 100,
     tolerance: float = 1.0e-5,
     positivity: bool = True,

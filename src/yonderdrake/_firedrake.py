@@ -141,36 +141,6 @@ def allocate_external_operator_matrix(
     return builder(bcs, dict(assembly_opts or {}), set(integral_types))
 
 
-def assemble_linear_action_adjoint(
-    space: Any,
-    action: Callable[[Any], Any],
-    covector: Any,
-    *,
-    basis_name: str,
-) -> Any:
-    """Apply the adjoint of a linear primal action through basis probing."""
-    from firedrake import Cofunction, Function
-
-    result = Cofunction(space.dual())
-    basis = Function(space, name=basis_name)
-    with covector.dat.vec_ro as source, result.dat.vec as target:
-        target_start, target_end = target.getOwnershipRange()
-        for column in range(target.getSize()):
-            basis.assign(0.0)
-            with basis.dat.vec as basis_vector:
-                basis_start, basis_end = basis_vector.getOwnershipRange()
-                if basis_start <= column < basis_end:
-                    basis_vector.setValue(column, 1.0)
-                basis_vector.assemble()
-            image = action(basis)
-            with image.dat.vec_ro as image_vector:
-                value = image_vector.dot(source)
-            if target_start <= column < target_end:
-                target.setValue(column, value)
-        target.assemble()
-    return result
-
-
 def assemble_linear_action_matrix(
     operator: Any,
     action: Callable[[Any], Any],

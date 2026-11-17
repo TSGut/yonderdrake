@@ -295,9 +295,10 @@ matrix-free integral.
 At these sizes its construction costs more than dense assembly. Dense assembly
 and the matrix-free action sweep the cell pairs in large kernel batches. The
 adaptive cross approximation samples rows and columns one at a time. The
-H-matrix therefore pays off only where dense storage does not fit or the
-operator is applied many times. The crossover depends on problem geometry,
-tolerance, mesh size, and how often the operator is applied.
+dense action is also faster than the H-matrix action. The H-matrix therefore
+pays off only where dense storage does not fit, and the operator is applied
+too often for the matrix-free action. {ref}`riesz-backends` gives measurements
+up to 6498 unknowns.
 
 (memory-storage)=
 ## Storage

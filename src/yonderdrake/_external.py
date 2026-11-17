@@ -6,19 +6,18 @@ from typing import Any
 
 from firedrake import (
     AbstractExternalOperator,
-    Cofunction,
     Function,
     assemble_method,
 )
 
-from yonderdrake._firedrake import (
-    assemble_linear_action_adjoint,
-    assemble_linear_action_matrix,
-)
+from yonderdrake._firedrake import assemble_linear_action_matrix
 
 
 class LinearExternalOperator(AbstractExternalOperator):
-    """Shared registrations for a cached linear primal action."""
+    """Shared registrations for a cached linear primal action.
+
+    Each subclass registers its own exact adjoint action.
+    """
 
     basis_name = "external_operator"
 
@@ -57,21 +56,6 @@ class LinearExternalOperator(AbstractExternalOperator):
     ) -> Function:
         del assembly_opts
         return self._manager().apply(self.argument_slots()[-1])
-
-    @assemble_method(1, (None, 0))
-    def assemble_jacobian_adjoint_action(
-        self,
-        *,
-        assembly_opts: Any = None,
-    ) -> Cofunction:
-        del assembly_opts
-        manager = self._manager()
-        return assemble_linear_action_adjoint(
-            self.function_space(),
-            manager.apply,
-            self.argument_slots()[0],
-            basis_name=f"{self.basis_name}_adjoint_basis",
-        )
 
     @assemble_method(1, (0, 1))
     @assemble_method(1, (1, 0))
