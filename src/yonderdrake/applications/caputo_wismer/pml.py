@@ -41,7 +41,8 @@ class CaputoWismerPML:
     ----------
     damping : tuple of ufl.core.expr.Expr
         One damping field for each axis of the mesh. A field is zero outside
-        the layer.
+        the layer. The model evaluates each field at the points of a
+        quadrature rule in each cell.
     outer_boundary : bool, default True
         ``True`` sets the pressure to zero on the boundary of the mesh.
     interior_bounds : tuple of tuple of float, optional
@@ -128,6 +129,20 @@ class CaputoWismerPML:
             not a positive ``int``.
         ValueError
             If the interior box touches or exceeds the outer box on a side.
+
+        Notes
+        -----
+        Make the layer at least two cells wide on every side. The discrete
+        layer has no stability proof. With the default ``reflection`` and
+        ``polynomial_order``, on regular and unstructured meshes, the layer
+        had no growing mode in 2D for pressure degrees 1 to 4 from 1.5 cells
+        wide, and in 3D for degree 1 from one cell and for degrees 2 and 3
+        from 1.8 cells. These layers were 0.5 wide or more with
+        ``reference_speed=1``. In 3D on unstructured meshes, a smaller
+        ``reflection`` made layers 0.5 wide grow, and wider layers stayed
+        stable: widen the layer before lowering ``reflection``.
+        ``tests/verification/test_caputo_wismer_pml.py`` checks regular
+        meshes in 2D and 3D and one unstructured mesh in 3D.
         """
         try:
             import firedrake as fd

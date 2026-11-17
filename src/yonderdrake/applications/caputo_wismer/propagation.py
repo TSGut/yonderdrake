@@ -185,7 +185,9 @@ class CaputoWismerModel:
         objects.
     pml : ~yonderdrake.applications.CaputoWismerPML, optional
         A perfectly matched layer. It selects the trapezoidal update of a
-        first-order system.
+        first-order system. :meth:`CaputoWismerPML.box
+        <yonderdrake.applications.CaputoWismerPML.box>` gives the width that
+        the layer needs.
     attenuation : {'dissipative', 'none', 'reversed'}, default 'dissipative'
         ``'dissipative'`` keeps the fractional term. ``'none'`` removes it.
         ``'reversed'`` changes its sign
@@ -307,6 +309,25 @@ class CaputoWismerModel:
 
     With ``pml`` and its ``outer_boundary`` set, the model sets the pressure
     to zero on the boundary of the mesh.
+
+    The PML has one auxiliary field for each axis. The model holds each
+    field at the points of the quadrature rule of degree ``2 (k - 1)`` in
+    each cell, for a pressure of degree ``k``, and evaluates the damping
+    profiles at these points. The update of a field at a point is explicit,
+    so the linear system of a step holds only the pressure, the velocity and,
+    in 3D, the time integral of the pressure. In 2D the system is the
+    Galerkin discretisation of the wave equation in the stretched coordinates
+    of the layer, with this rule for the stretched gradient term. In 3D the
+    model drops the coupling of the auxiliary fields to the pressure integral,
+    which makes the layer grow on unstructured meshes. This is the reduced
+    layer of `Kaltenbacher, Kaltenbacher and Sim (2013)
+    <https://doi.org/10.1016/j.jcp.2012.10.016>`_. Where both layers were
+    stable, their reflection errors agreed to three digits.
+    ``tests/verification/test_caputo_wismer_pml.py`` checks the system and
+    the step of the model.
+    :meth:`CaputoWismerPML.box
+    <yonderdrake.applications.CaputoWismerPML.box>` gives the width that the
+    layer needs.
     """
 
     def __init__(
@@ -563,6 +584,10 @@ class CaputoWismerModel:
             )
 
         self._mixed_space = None
+        self._pml_point_space: Any = None
+        self._pml_decay: tuple[Any, ...] = ()
+        self._pml_feedback: tuple[Any, ...] = ()
+        self._pml_pressure_update: tuple[Any, ...] = ()
         self._outer_bc = None
         self._pressure_outer_bc = None
         self._outer_nodes = None
@@ -683,11 +708,32 @@ class CaputoWismerModel:
         fd = self._fd
         assert self.pml is not None
         include_integral = self.dimension == 3
-        physical_component_count = 2 + self.dimension + int(include_integral)
-        component_count = physical_component_count + self._filter_component_count
-        mixed_space = self.space
-        for _ in range(component_count - 1):
-            mixed_space *= self.space
+        physical_component_count = 2 + int(include_integral)
+        # Each auxiliary field of the layer is held at the points of the
+        # quadrature rule of degree 2 (k - 1) for a pressure of degree k, and
+        # the damping profiles are evaluated at these points. The auxiliary
+        # equation then holds at each point, and the trapezoidal rule gives
+        #     phi^{n+1} = a phi^n - b (g^{n+1} + g^n),
+        #     a = (1/dt - sigma/2) / (1/dt + sigma/2),
+        #     b = (1/2) / (1/dt + sigma/2),
+        # with g the source term of the field. The step eliminates the fields
+        # with this update. The solve holds the pressure, the velocity, the
+        # pressure integral in 3D and the attenuation filter chain, and the
+        # fields enter its right side.
+        mesh = self.space.mesh()
+        rule_degree = 2 * (self.space.ufl_element().degree() - 1)
+        point_space = fd.FunctionSpace(
+            mesh,
+            fd.FiniteElement(
+                "Quadrature", mesh.ufl_cell(), rule_degree, quad_scheme="default"
+            ),
+        )
+        point_measure = fd.dx(degree=rule_degree, scheme="default")
+        self._pml_point_space = point_space
+        trailing_count = int(include_integral) + self._filter_component_count
+        mixed_space = fd.MixedFunctionSpace(
+            [self.space, self.space] + [self.space] * trailing_count
+        )
         self._mixed_space = mixed_space
         trials = fd.TrialFunctions(mixed_space)
         tests = fd.TestFunctions(mixed_space)
@@ -695,12 +741,9 @@ class CaputoWismerModel:
         pressure_test = tests[0]
         velocity = trials[1]
         velocity_test = tests[1]
-        auxiliaries = trials[2 : 2 + self.dimension]
-        auxiliary_tests = tests[2 : 2 + self.dimension]
-        integral_index = 2 + self.dimension
-        integral = trials[integral_index] if include_integral else None
-        integral_test = tests[integral_index] if include_integral else None
-        sigma = self.pml.damping
+        integral = trials[2] if include_integral else None
+        integral_test = tests[2] if include_integral else None
+        sigma = tuple(field + self._domain_zero for field in self.pml.damping)
         sigma_sum = sum(sigma)
         sigma_pair_sum = sum(
             sigma[first] * sigma[second]
@@ -750,8 +793,6 @@ class CaputoWismerModel:
                     else fd.ds(boundary.boundary_id)
                 )
             )
-        for axis, auxiliary in enumerate(auxiliaries):
-            coupling += auxiliary * velocity_test.dx(axis) * fd.dx
         if include_integral:
             assert integral is not None
             coupling += (
@@ -761,30 +802,63 @@ class CaputoWismerModel:
                 * fd.dx
             )
 
-        for axis, (auxiliary, auxiliary_test) in enumerate(
-            zip(auxiliaries, auxiliary_tests, strict=True)
-        ):
+        # The field of each axis enters the equation for the velocity as
+        # phi d_a w. Its update adds -b (g^{n+1} + g^n) d_a w to the coupling
+        # and a phi^n d_a w to the right side. The source term is
+        # g = b_a d_a p / rho, with b_a the damping of the axis minus that of
+        # the other axes. In 3D the stretched coordinates also give a term
+        # -c_a d_a psi / rho in g, with c_a the product of the other two
+        # dampings and psi the pressure integral. That term makes the layer
+        # grow on unstructured tetrahedral meshes, and the model drops it, as
+        # the reduced layer of Kaltenbacher, Kaltenbacher and Sim (2013) does.
+        point_trial = fd.TrialFunction(point_space)
+        space_trial = fd.TrialFunction(self.space)
+        space_test = fd.TestFunction(self.space)
+        inverse_step = 1.0 / self.dt
+        decay = []
+        feedback = []
+        pressure_update = []
+        for axis in range(self.dimension):
             others = [sigma[index] for index in range(self.dimension) if index != axis]
             b_coefficient = sigma[axis] - sum(others)
-            c_coefficient = others[0] * others[1] if include_integral else 0
-            mass += (1.0 / self.dt) * fd.inner(auxiliary, auxiliary_test) * fd.dx
-            coupling += sigma[axis] * fd.inner(auxiliary, auxiliary_test) * fd.dx
-            coupling += (
-                self._inverse_density
+            denominator = inverse_step + 0.5 * sigma[axis]
+            forcing = 0.5 / denominator
+            rate = (inverse_step - 0.5 * sigma[axis]) / denominator
+            coupling -= (
+                forcing
+                * self._inverse_density
                 * b_coefficient
                 * pressure.dx(axis)
-                * auxiliary_test
-                * fd.dx
+                * velocity_test.dx(axis)
+                * point_measure
             )
-            if include_integral:
-                assert integral is not None
-                coupling -= (
-                    self._inverse_density
-                    * c_coefficient
-                    * integral.dx(axis)
-                    * auxiliary_test
-                    * fd.dx
+            decay.append(
+                fd.Function(point_space, name=f"pml_decay_{axis}").interpolate(rate)
+            )
+            feedback.append(
+                fd.assemble(
+                    -0.5
+                    * (1.0 + rate)
+                    * point_trial
+                    * space_test.dx(axis)
+                    * point_measure,
+                    mat_type="aij",
                 )
+            )
+            pressure_update.append(
+                fd.assemble(
+                    fd.interpolate(
+                        -forcing
+                        * self._inverse_density
+                        * b_coefficient
+                        * space_trial.dx(axis),
+                        point_space,
+                    )
+                )
+            )
+        self._pml_decay = tuple(decay)
+        self._pml_feedback = tuple(feedback)
+        self._pml_pressure_update = tuple(pressure_update)
         if include_integral:
             assert integral is not None and integral_test is not None
             mass += (1.0 / self.dt) * fd.inner(integral, integral_test) * fd.dx
@@ -948,11 +1022,18 @@ class CaputoWismerModel:
             current = result
         return result
 
+    def _auxiliary_function(self, name: str) -> Any:
+        return self._fd.Function(self._pml_point_space, name=name)
+
+    def _auxiliary_covector(self, name: str) -> Any:
+        return self._fd.Cofunction(self._pml_point_space.dual(), name=name)
+
     def _new_pml_state(self) -> tuple[tuple[Any, ...], Any | None]:
         if self.pml is None:
             return (), None
         auxiliaries = tuple(
-            self._function(f"pml_auxiliary_{axis}") for axis in range(self.dimension)
+            self._auxiliary_function(f"pml_auxiliary_{axis}")
+            for axis in range(self.dimension)
         )
         integral = (
             self._function("pml_pressure_integral") if self.dimension == 3 else None
@@ -1149,14 +1230,8 @@ class CaputoWismerModel:
         state = self._fd.Function(self._mixed_space, name="caputo_wismer_mixed_state")
         state.subfunctions[0].assign(current)
         state.subfunctions[1].assign(velocity)
-        for target, source in zip(
-            state.subfunctions[2 : 2 + self.dimension],
-            auxiliaries,
-            strict=True,
-        ):
-            target.assign(source)
         if integral is not None:
-            state.subfunctions[2 + self.dimension].assign(integral)
+            state.subfunctions[2].assign(integral)
         rhs = self._fd.Cofunction(
             self._mixed_space.dual(), name="caputo_wismer_mixed_rhs"
         )
@@ -1164,6 +1239,8 @@ class CaputoWismerModel:
             self._right.petscmat.mult(state_vector, rhs_vector)
         work = self._covector("caputo_wismer_pml_rhs_work")
         velocity_block = rhs.subfunctions[1]
+        for feedback, auxiliary in zip(self._pml_feedback, auxiliaries, strict=True):
+            self._matrix_axpy(feedback, auxiliary, velocity_block, 1.0, work=work)
         material_state = self._function("caputo_wismer_pml_material_state")
         filtered_state = self._function("caputo_wismer_pml_filtered_material_state")
         for damping, mode_values, levels, coefficients in zip(
@@ -1203,21 +1280,29 @@ class CaputoWismerModel:
         pressure.assign(solution.subfunctions[0])
         next_velocity = self._function("caputo_wismer_next_velocity")
         next_velocity.assign(solution.subfunctions[1])
-        next_auxiliaries = tuple(
-            self._function(f"pml_auxiliary_{axis}_next")
-            for axis in range(self.dimension)
-        )
-        for target, source in zip(
-            next_auxiliaries,
-            solution.subfunctions[2 : 2 + self.dimension],
-            strict=True,
-        ):
-            target.assign(source)
         next_integral = None
         if integral is not None:
             next_integral = self._function("pml_pressure_integral_next")
-            next_integral.assign(solution.subfunctions[2 + self.dimension])
-        return pressure, next_velocity, next_auxiliaries, next_integral
+            next_integral.assign(solution.subfunctions[2])
+        pressure_sum = self._function("pml_pressure_sum")
+        pressure_sum.assign(pressure)
+        pressure_sum += current
+        next_auxiliaries = []
+        for axis, auxiliary in enumerate(auxiliaries):
+            next_auxiliary = self._auxiliary_function(f"pml_auxiliary_{axis}_next")
+            point_work = self._auxiliary_function("pml_auxiliary_work")
+            self._matrix_axpy(
+                self._pml_pressure_update[axis],
+                pressure_sum,
+                next_auxiliary,
+                1.0,
+                work=point_work,
+            )
+            next_auxiliary.dat.data[:] += (
+                self._pml_decay[axis].dat.data_ro * auxiliary.dat.data_ro
+            )
+            next_auxiliaries.append(next_auxiliary)
+        return pressure, next_velocity, tuple(next_auxiliaries), next_integral
 
     def propagate(
         self,
@@ -1448,28 +1533,37 @@ class CaputoWismerModel:
         velocity: Any,
         auxiliaries: tuple[Any, ...],
         integral: Any | None,
-    ) -> tuple[Any, Any]:
+    ) -> tuple[Any, Any, tuple[Any, ...]]:
         """Transpose one trapezoidal step.
 
         Returns the velocity multiplier, which the attenuation memory needs,
-        and the transposed state map ``R^T`` of the whole multiplier.
+        the multiplier of the state of the solve at the start of the step, and
+        the multipliers of the auxiliary fields at the start of the step.
         """
         assert self.pml is not None
         assert self._mixed_space is not None
         assert self._right is not None
+        # Transpose of the point update of the auxiliary fields. It takes the
+        # sum of the pressures at both ends of the step.
+        pressure_update = self._covector("pml_pressure_update_adjoint")
+        update_work = self._covector("pml_update_adjoint_work")
+        for axis, auxiliary in enumerate(auxiliaries):
+            self._matrix_axpy(
+                self._pml_pressure_update[axis],
+                auxiliary,
+                pressure_update,
+                1.0,
+                transpose=True,
+                work=update_work,
+            )
         rhs = self._fd.Cofunction(
             self._mixed_space.dual(), name="caputo_wismer_mixed_adjoint_rhs"
         )
         rhs.subfunctions[0].assign(pressure)
+        self._axpy(rhs.subfunctions[0], 1.0, pressure_update)
         rhs.subfunctions[1].assign(velocity)
-        for target, source in zip(
-            rhs.subfunctions[2 : 2 + self.dimension],
-            auxiliaries,
-            strict=True,
-        ):
-            target.assign(source)
         if integral is not None:
-            rhs.subfunctions[2 + self.dimension].assign(integral)
+            rhs.subfunctions[2].assign(integral)
         if self._outer_nodes is not None:
             rhs.subfunctions[0].dat.data_with_halos[self._outer_nodes] = 0.0
         solution = self._fd.Function(
@@ -1490,14 +1584,29 @@ class CaputoWismerModel:
             state_contribution.dat.vec as contribution_vector,
         ):
             self._right.petscmat.multTranspose(multiplier_vector, contribution_vector)
-        return velocity_result, state_contribution
+        self._axpy(state_contribution.subfunctions[0], 1.0, pressure_update)
+        auxiliary_contributions = []
+        for axis, auxiliary in enumerate(auxiliaries):
+            contribution = self._auxiliary_covector("adjoint_pml_auxiliary_input")
+            self._matrix_axpy(
+                self._pml_feedback[axis],
+                solution.subfunctions[1],
+                contribution,
+                1.0,
+                transpose=True,
+            )
+            contribution.dat.data[:] += (
+                self._pml_decay[axis].dat.data_ro * auxiliary.dat.data_ro
+            )
+            auxiliary_contributions.append(contribution)
+        return velocity_result, state_contribution, tuple(auxiliary_contributions)
 
     def _adjoint_covector_pml(self, values: np.ndarray) -> Any:
         assert self.sensors is not None
         adjoint_pressure = self.sensors.adjoint_covector(values[-1])
         adjoint_velocity = self._covector("adjoint_pml_velocity")
         adjoint_auxiliaries = tuple(
-            self._covector(f"adjoint_pml_auxiliary_{axis}")
+            self._auxiliary_covector(f"adjoint_pml_auxiliary_{axis}")
             for axis in range(self.dimension)
         )
         adjoint_integral = (
@@ -1522,7 +1631,11 @@ class CaputoWismerModel:
                 pressure_contribution,
             )
 
-            velocity_multiplier, state_contribution = self._solve_pml_step_transpose(
+            (
+                velocity_multiplier,
+                state_contribution,
+                next_auxiliary_adjoint,
+            ) = self._solve_pml_step_transpose(
                 adjoint_pressure,
                 adjoint_velocity,
                 adjoint_auxiliaries,
@@ -1559,22 +1672,15 @@ class CaputoWismerModel:
                     pressure_contribution,
                 )
 
-            next_auxiliary_adjoint = []
-            for block in state_contribution.subfunctions[2 : 2 + self.dimension]:
-                contribution = self._covector("adjoint_pml_auxiliary_input")
-                contribution.assign(block)
-                next_auxiliary_adjoint.append(contribution)
             next_integral_adjoint = None
             if adjoint_integral is not None:
                 next_integral_adjoint = self._covector("adjoint_pml_integral_input")
-                next_integral_adjoint.assign(
-                    state_contribution.subfunctions[2 + self.dimension]
-                )
+                next_integral_adjoint.assign(state_contribution.subfunctions[2])
             self.sensors.adjoint_covector(values[step], out=observation)
             self._axpy(pressure_contribution, 1.0, observation)
             adjoint_pressure = pressure_contribution
             adjoint_velocity = velocity_contribution
-            adjoint_auxiliaries = tuple(next_auxiliary_adjoint)
+            adjoint_auxiliaries = next_auxiliary_adjoint
             adjoint_integral = next_integral_adjoint
 
         if self._outer_nodes is not None:

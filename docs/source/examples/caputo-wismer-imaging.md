@@ -237,13 +237,26 @@ the layer and choose its speed as `reference_speed`. The PML works in 2D and
 
 A model with a PML advances a first-order system for the pressure, the
 velocity, and the PML fields with the trapezoidal rule. That rule is second
-order, unconditionally stable, and free of numerical dissipation.
+order, has no step limit, and is free of numerical dissipation.
 `stiffness_theta` does not apply to it. The PML adds one field per spatial
 axis and, in 3D, one more field. The exact discrete adjoint includes these
 fields.
 
+The model holds the field of each axis at the quadrature points of each cell
+and evaluates the damping profile there, so the layer works on any mesh. In
+2D the system is the Galerkin discretisation of the wave equation in the
+stretched coordinates of the layer. In 3D that system can grow in time on
+unstructured meshes, so the model uses the reduced layer of [Kaltenbacher,
+Kaltenbacher, and Sim (2013)](https://doi.org/10.1016/j.jcp.2012.10.016),
+which drops one coupling term. Make the layer at least two cells wide on every
+side. A thinner layer, or stronger damping than the default, can have modes
+that grow in time. `CaputoWismerPML.box` gives the tested limits.
+
 A PML reduces outgoing reflections but costs more than the scalar pressure
-update. Use a first-order impedance boundary when the mesh cannot be extended.
+update. The model updates the fields of the axes point by point, so the
+linear system of a step holds 2 times the unknowns of the pressure in 2D and
+3 times in 3D. Use a first-order impedance boundary when the mesh cannot be
+extended.
 
 ## Reconstruction
 
