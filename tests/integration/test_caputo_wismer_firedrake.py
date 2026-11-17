@@ -4,12 +4,20 @@ from __future__ import annotations
 
 from math import pi
 
+import mpmath as mp
 import numpy as np
 import pytest
+from scipy.linalg import eigh
 
 fd = pytest.importorskip("firedrake")
 
-from yonderdrake import SineDiffusive, SumOfExponentials  # noqa: E402
+from yonderdrake import (  # noqa: E402
+    AlikhanovL21Sigma,
+    FullHistory,
+    LubichCQ,
+    SineDiffusive,
+    SumOfExponentials,
+)
 from yonderdrake.applications import (  # noqa: E402
     CaputoWismerArraySource,
     CaputoWismerImpedanceBoundary,
@@ -263,6 +271,16 @@ def test_caputo_wismer_rejects_sine_diffusive_representation() -> None:
             fd.Constant(0.05),
             materials=material,
             representation=SineDiffusive(4),
+        )
+    # L2-1-sigma evaluates the whole residual at t + sigma dt, which is not
+    # the time level of the three-level wave update.
+    with pytest.raises(NotImplementedError, match="time steppers only"):
+        CaputoWismerStepper(
+            field,
+            fd.Constant(0.0),
+            fd.Constant(0.05),
+            materials=material,
+            representation=AlikhanovL21Sigma(),
         )
 
 
@@ -529,9 +547,10 @@ def test_lossless_wave_updates_preserve_amplitude(options) -> None:
         ),
         pytest.param("pml", 0.0, id="trapezoidal-pml-lossless"),
         pytest.param("pml", 0.05, id="trapezoidal-pml-lossy"),
-        # The stepper evaluates the attenuation at the end of the step, so
-        # only its lossless wave update is second order.
         pytest.param("stepper", 0.0, id="stepper-lossless"),
+        # The stepper centres the attenuation at the time level of the
+        # acceleration, so its lossy update is second order as well.
+        pytest.param("stepper", 0.05, id="stepper-lossy"),
     ],
 )
 def test_wave_updates_are_second_order_in_time(options, damping) -> None:
@@ -576,6 +595,417 @@ def test_wave_updates_are_second_order_in_time(options, damping) -> None:
     ]
     rate = np.log2(errors[0] / errors[1])
     assert rate > 1.7
+
+
+def _advance_stepper(stepper: CaputoWismerStepper, steps: int) -> None:
+    step_size = float(stepper.dt)
+    for _ in range(steps):
+        stepper.advance()
+        stepper.t.assign(stepper.t + step_size)
+
+
+def _fractional_oscillator(
+    stiffness: float,
+    damping: float,
+    alpha: float,
+    time: float,
+    *,
+    displacement: float = 1.0,
+    velocity: float = 0.0,
+) -> float:
+    """Solve q'' + stiffness (q + damping D^alpha q) = 0 at ``time``.
+
+    The initial data are q(0) = displacement and q'(0) = velocity. The value
+    is the numerical inverse of the Laplace transform of q, so it shares
+    nothing with a time-stepping scheme.
+    """
+    strength = damping * stiffness
+    with mp.workdps(30):
+        return float(
+            mp.invertlaplace(
+                lambda s: (
+                    (displacement * (s + strength * s ** (alpha - 1)) + velocity)
+                    / (s * s + strength * s**alpha + stiffness)
+                ),
+                time,
+                method="talbot",
+            )
+        )
+
+
+def _discrete_eigenmode():
+    """Return a space, its mass matrix and one eigenpair of the stiffness matrix.
+
+    A discrete eigenvector of the stiffness matrix against the mass matrix
+    stays an eigenvector for all time, and its amplitude solves a scalar
+    oscillator. The error of a run is therefore the time error alone.
+    """
+    mesh = fd.UnitSquareMesh(4, 4)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    trial, test = fd.TrialFunction(space), fd.TestFunction(space)
+    mass = fd.assemble(fd.inner(trial, test) * fd.dx).petscmat[:, :]
+    stiffness = fd.assemble(fd.inner(fd.grad(trial), fd.grad(test)) * fd.dx).petscmat[
+        :, :
+    ]
+    # eigh normalises the eigenvectors in the mass inner product.
+    eigenvalues, eigenvectors = eigh(stiffness, mass)
+    return space, mass, eigenvalues[2], eigenvectors[:, 2]
+
+
+@pytest.mark.parametrize(
+    "alpha,stiffness_theta,bound",
+    [
+        pytest.param(0.3, 0.25, 1.2e-4, id="alpha-0.3"),
+        pytest.param(0.8, 0.25, 1.0e-4, id="alpha-0.8"),
+        pytest.param(0.5, 0.0, 2.5e-5, id="central-difference"),
+        pytest.param(0.5, 0.5, 3.0e-4, id="theta-0.5"),
+    ],
+)
+def test_caputo_wismer_stepper_matches_the_exact_fractional_oscillator(
+    alpha: float,
+    stiffness_theta: float,
+    bound: float,
+) -> None:
+    space, mass, eigenvalue, mode = _discrete_eigenmode()
+    damping, final_time = 0.05, 1.0
+    exact = _fractional_oscillator(eigenvalue, damping, alpha, final_time)
+
+    errors = []
+    for steps in (20, 40, 80):
+        field = fd.Function(space)
+        field.dat.data[:] = mode
+        stepper = CaputoWismerStepper(
+            field,
+            fd.Constant(0.0),
+            fd.Constant(final_time / steps),
+            materials=(_material(damping=damping, alpha=alpha),),
+            num_modes=64,
+            stiffness_theta=stiffness_theta,
+            solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+        )
+        _advance_stepper(stepper, steps)
+        errors.append(abs(mode @ mass @ field.dat.data_ro - exact))
+    assert np.log2(errors[0] / errors[1]) > 1.85
+    assert np.log2(errors[1] / errors[2]) > 1.85
+    assert errors[2] < bound
+
+
+def test_caputo_wismer_stepper_order_with_an_initial_velocity() -> None:
+    # The pressure starts like v0 t, so its Caputo derivative starts like
+    # t^(1 - alpha) and the damped update loses part of its second order. The
+    # maximum over ten times avoids the sign changes of the error at one time.
+    space, mass, eigenvalue, mode = _discrete_eigenmode()
+    damping, alpha = 0.2, 0.8
+    sample_times = [0.1 * sample for sample in range(1, 11)]
+    exact = np.array(
+        [
+            _fractional_oscillator(
+                eigenvalue,
+                damping,
+                alpha,
+                time,
+                displacement=0.0,
+                velocity=1.0,
+            )
+            for time in sample_times
+        ]
+    )
+
+    errors = []
+    for steps in (20, 40, 80):
+        field = fd.Function(space)
+        velocity = fd.Function(space)
+        velocity.dat.data[:] = mode
+        stepper = CaputoWismerStepper(
+            field,
+            fd.Constant(0.0),
+            fd.Constant(1.0 / steps),
+            materials=(_material(damping=damping, alpha=alpha),),
+            num_modes=64,
+            initial_velocity=velocity,
+            solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+        )
+        amplitudes = []
+        for _ in sample_times:
+            _advance_stepper(stepper, steps // 10)
+            amplitudes.append(mode @ mass @ field.dat.data_ro)
+        errors.append(np.max(np.abs(np.array(amplitudes) - exact)))
+    rates = np.log2(np.array(errors[:-1]) / np.array(errors[1:]))
+    assert np.all(rates > 2.0 - alpha)
+    assert np.all(rates < 1.6)
+
+
+@pytest.mark.parametrize("load_kind", ["assigned", "expression of t"])
+def test_caputo_wismer_stepper_reads_a_load_at_the_start_of_the_step(
+    load_kind: str,
+) -> None:
+    # The update is centred at t, so a load needs its value at t: the caller
+    # assigns it, or the stepper moves an expression of t back from t + dt.
+    # A load at t + dt gives first order and fails the bounds below. The
+    # reference is the closed-form amplitude of the forced lossless oscillator
+    # that starts at rest.
+    space, mass, eigenvalue, mode = _discrete_eigenmode()
+    forcing_frequency, final_time = 2.0, 1.0
+    frequency = np.sqrt(eigenvalue)
+    exact = (
+        np.sin(forcing_frequency * final_time)
+        - forcing_frequency / frequency * np.sin(frequency * final_time)
+    ) / (eigenvalue - forcing_frequency**2)
+    shape = fd.Function(space)
+    shape.dat.data[:] = mode
+
+    errors = []
+    for steps in (20, 40, 80):
+        field = fd.Function(space)
+        time = fd.Constant(0.0)
+        load_time = fd.Constant(0.0) if load_kind == "assigned" else time
+        stepper = CaputoWismerStepper(
+            field,
+            time,
+            fd.Constant(final_time / steps),
+            materials=(_material(damping=0.0),),
+            num_modes=4,
+            volume_source=fd.sin(forcing_frequency * load_time) * shape,
+            solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+        )
+        for _ in range(steps):
+            if load_kind == "assigned":
+                load_time.assign(stepper.t)
+            stepper.advance()
+            stepper.t.assign(stepper.t + final_time / steps)
+        errors.append(abs(mode @ mass @ field.dat.data_ro - exact))
+    assert np.log2(errors[0] / errors[1]) > 1.9
+    assert np.log2(errors[1] / errors[2]) > 1.9
+    assert errors[2] < 1.0e-5
+
+
+def _two_order_materials(mesh) -> tuple[CaputoWismerMaterial, CaputoWismerMaterial]:
+    x, _ = fd.SpatialCoordinate(mesh)
+    left = fd.conditional(x <= 0.5, 1.0, 0.0)
+    return (
+        _material(indicator=left, damping=0.05, alpha=0.3),
+        _material(
+            indicator=1.0 - left,
+            density=1.4,
+            wave_speed=1.2,
+            damping=0.08,
+            alpha=0.7,
+        ),
+    )
+
+
+def test_caputo_wismer_stepper_with_two_orders_converges_to_the_model() -> None:
+    # The model has its own update code. Both classes use the same memory
+    # modes, so their difference is the time error of the stepper.
+    space, initial, _ = _standing_wave_problem(8)
+    materials = _two_order_materials(space.mesh())
+    boundaries = (CaputoWismerImpedanceBoundary(coefficient=1.0),)
+    final_time, reference_steps = 1.0, 320
+    reference = (
+        CaputoWismerModel(
+            space,
+            materials=materials,
+            dt=final_time / reference_steps,
+            num_steps=reference_steps,
+            num_modes=8,
+            boundaries=boundaries,
+            stiffness_theta=0.25,
+        )
+        .propagate(initial)
+        .final_pressure
+    )
+
+    errors = []
+    for steps in (20, 40):
+        field = fd.Function(space).assign(initial)
+        stepper = CaputoWismerStepper(
+            field,
+            fd.Constant(0.0),
+            fd.Constant(final_time / steps),
+            materials=materials,
+            num_modes=8,
+            boundaries=boundaries,
+            solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+        )
+        _advance_stepper(stepper, steps)
+        errors.append(fd.norm(field - reference) / fd.norm(reference))
+    assert np.log2(errors[0] / errors[1]) > 1.8
+    assert errors[1] < 3.5e-3
+
+
+@pytest.mark.parametrize("dt", [0.2, 2.0, 20.0])
+def test_caputo_wismer_stepper_energy_stays_bounded_at_large_steps(dt: float) -> None:
+    # Random data excites every mode of the mesh, and the largest step is
+    # about 1000 times the limit of the explicit update. With beta = 1/4 the
+    # lossless update conserves the energy below, and the centred fractional
+    # term must not feed it.
+    mesh = fd.UnitSquareMesh(8, 8)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    materials = _two_order_materials(mesh)
+    field = fd.Function(space)
+    field.dat.data[:] = np.random.default_rng(3).standard_normal(
+        field.dat.data_ro.shape
+    )
+    stepper = CaputoWismerStepper(
+        field,
+        fd.Constant(0.0),
+        fd.Constant(dt),
+        materials=materials,
+        num_modes=8,
+        solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+    )
+    inverse_modulus = sum(
+        material.indicator / (material.density * material.wave_speed**2)
+        for material in materials
+    )
+    inverse_density = sum(
+        material.indicator / material.density for material in materials
+    )
+
+    def energy() -> float:
+        velocity = (stepper.previous - stepper.older) / dt
+        average = 0.5 * (stepper.previous + stepper.older)
+        return fd.assemble(
+            0.5 * inverse_modulus * velocity**2 * fd.dx
+            + 0.5
+            * inverse_density
+            * fd.inner(fd.grad(average), fd.grad(average))
+            * fd.dx
+        )
+
+    initial_energy = energy()
+    energies = []
+    for _ in range(200):
+        _advance_stepper(stepper, 1)
+        energies.append(energy())
+    assert max(energies) < initial_energy
+    assert energies[-1] > 0.0
+
+
+@pytest.mark.parametrize(
+    "alpha,damping",
+    [(0.5, 0.05), (0.9, 1.0)],
+)
+def test_caputo_wismer_stepper_keeps_the_explicit_step_limit(
+    alpha: float,
+    damping: float,
+) -> None:
+    # The central difference is stable for dt below 2 / omega_max without
+    # damping. The centred fractional term must keep that limit.
+    mesh = fd.UnitSquareMesh(4, 4)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    trial, test = fd.TrialFunction(space), fd.TestFunction(space)
+    mass = fd.assemble(fd.inner(trial, test) * fd.dx).petscmat[:, :]
+    stiffness = fd.assemble(fd.inner(fd.grad(trial), fd.grad(test)) * fd.dx).petscmat[
+        :, :
+    ]
+    largest_frequency = np.sqrt(eigh(stiffness, mass, eigvals_only=True)[-1])
+    field = fd.Function(space)
+    field.dat.data[:] = np.random.default_rng(3).standard_normal(
+        field.dat.data_ro.shape
+    )
+    initial_norm = fd.norm(field)
+    stepper = CaputoWismerStepper(
+        field,
+        fd.Constant(0.0),
+        fd.Constant(1.9 / largest_frequency),
+        materials=(_material(damping=damping, alpha=alpha),),
+        num_modes=8,
+        stiffness_theta=0.0,
+        solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+    )
+    norms = []
+    for _ in range(400):
+        _advance_stepper(stepper, 1)
+        norms.append(fd.norm(field))
+    assert max(norms) < initial_norm
+
+
+@pytest.mark.parametrize(
+    "representation",
+    [
+        pytest.param(None, id="birk-song"),
+        pytest.param(FullHistory(), id="full-history"),
+        pytest.param(LubichCQ(order="bdf2"), id="lubich-bdf2"),
+    ],
+)
+def test_caputo_wismer_stepper_reset_and_restart_reproduce_a_run(
+    representation,
+) -> None:
+    space, initial, _ = _standing_wave_problem(4)
+    materials = _two_order_materials(space.mesh())
+    field = fd.Function(space).assign(initial)
+    stepper = CaputoWismerStepper(
+        field,
+        fd.Constant(0.0),
+        fd.Constant(0.05),
+        materials=materials,
+        representation=representation,
+        num_modes=4,
+        boundaries=(CaputoWismerImpedanceBoundary(coefficient=1.0),),
+        solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+    )
+    stored = (
+        field,
+        stepper.previous,
+        stepper.older,
+        *stepper.memory_previous,
+        *stepper.memory_older,
+    )
+    assert all(fd.norm(level) == 0.0 for level in stored[3:])
+
+    _advance_stepper(stepper, 3)
+    saved = [level.copy(deepcopy=True) for level in stored]
+    state = stepper.fractional_stepper.checkpoint_state()
+    assert all(fd.norm(level) > 0.0 for level in stored[3:])
+    _advance_stepper(stepper, 3)
+    final = field.copy(deepcopy=True)
+
+    # A restart needs the pressures, the stored derivatives and the checkpoint
+    # of the time stepper.
+    for level, value in zip(stored, saved, strict=True):
+        level.assign(value)
+    stepper.fractional_stepper.restore_checkpoint(state)
+    assert float(stepper.t) == pytest.approx(0.15)
+    _advance_stepper(stepper, 3)
+    assert fd.norm(field - final) < 1.0e-12
+
+    stepper.reset(initial, t0=0.0)
+    assert all(fd.norm(level) == 0.0 for level in stored[3:])
+    _advance_stepper(stepper, 6)
+    assert fd.norm(field - final) < 1.0e-12
+
+
+def test_caputo_wismer_stepper_shares_the_memory_of_equal_orders() -> None:
+    # Two orders of the same value give two markers when one of them is a
+    # Constant. Both materials must still see one pair of stored derivatives,
+    # and the result must equal that of one material on the whole domain.
+    space, initial, _ = _standing_wave_problem(4)
+    x, _ = fd.SpatialCoordinate(space.mesh())
+    left = fd.conditional(x <= 0.5, 1.0, 0.0)
+    fields = []
+    for materials in (
+        (_material(damping=0.05, alpha=0.4),),
+        (
+            _material(indicator=left, damping=0.05, alpha=0.4),
+            _material(indicator=1.0 - left, damping=0.05, alpha=fd.Constant(0.4)),
+        ),
+    ):
+        field = fd.Function(space).assign(initial)
+        stepper = CaputoWismerStepper(
+            field,
+            fd.Constant(0.0),
+            fd.Constant(0.05),
+            materials=materials,
+            num_modes=4,
+            solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+        )
+        _advance_stepper(stepper, 6)
+        fields.append(field)
+    assert stepper.solver_stats()["num_fractional_terms"] == 2
+    assert stepper.memory_previous[0] is stepper.memory_previous[1]
+    assert stepper.memory_older[0] is stepper.memory_older[1]
+    assert fd.norm(fields[0] - fields[1]) < 1.0e-12
 
 
 def test_pml_suppresses_the_returning_boundary_wave() -> None:
@@ -857,6 +1287,17 @@ def test_iterative_solver_reduces_sensor_misfit() -> None:
     assert result.objective < 1.0e-3 * initial_objective
     assert result.iterations <= 8
     assert np.all(np.isfinite(result.pressure.dat.data_ro))
+    assert not result.converged
+    assert result.message == "DIVERGED_MAXITS"
+    converged = problem.solve(
+        max_iterations=200,
+        tolerance=1.0e-6,
+        positivity=False,
+        warm_start=False,
+    )
+    assert converged.converged
+    assert converged.message.startswith("CONVERGED_")
+    assert converged.objective < result.objective
 
 
 def test_inverse_problem_validates_data_and_solver_controls() -> None:
@@ -964,6 +1405,7 @@ def test_unconverged_reconstruction_returns_last_iterate_with_warning() -> None:
     problem = CaputoWismerInverseProblem(model, data, regularization=1.0e-8)
     status = problem.solve(max_iterations=1, tolerance=1.0e-14)
     assert not status.converged
+    assert status.message == "DIVERGED_MAXITS"
     with pytest.warns(ReconstructionConvergenceWarning, match="1 iterations"):
         pressure = reconstruct_initial_pressure(
             model,
@@ -1051,6 +1493,7 @@ def test_caputo_wismer_stepper_validation_and_public_stepper() -> None:
         ({"materials": (_material(),), "stiffness_theta": object()}, "real scalar"),
         ({"materials": (_material(),), "stiffness_theta": 1.1}, "between"),
         ({"materials": (_material(),), "boundaries": (object(),)}, "ImpedanceBoundary"),
+        ({"materials": (_material(alpha="half"),)}, "alpha must be a real scalar"),
     ):
         with pytest.raises((TypeError, ValueError), match=error):
             CaputoWismerStepper(**base, **changes)

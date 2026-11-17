@@ -335,6 +335,7 @@ class FullHistoryStepper(StepperLifecycle):
         )
         for initial_trace_term in self._initial_trace_terms:
             initial_trace_term.assign(0.0)
+        self._create_term_values(fd, self._space, len(markers))
         self._transformed_residual = self._build_transformed_residual()
 
         initial_time = self._read_time()
@@ -366,6 +367,23 @@ class FullHistoryStepper(StepperLifecycle):
                 strict=True,
             )
         }
+
+    def _accepted_marker_values(self) -> tuple[Any, ...]:
+        """The terms of each marker formula, before ``_previous`` moves."""
+        return tuple(
+            (
+                (1.0, history_term),
+                (float(implicit_weight), self.u),
+                (-float(implicit_weight), self._previous),
+                (1.0, initial_trace_term),
+            )
+            for history_term, implicit_weight, initial_trace_term in zip(
+                self._history_terms,
+                self._implicit_weights,
+                self._initial_trace_terms,
+                strict=True,
+            )
+        )
 
     def _build_transformed_residual(self) -> Any:
         from yonderdrake.time._ufl_marker import (
@@ -528,6 +546,7 @@ class FullHistoryStepper(StepperLifecycle):
         ) - self._previous.dat.data_ro.reshape(-1)
         self._history_count += 1
         self._times.append(target)
+        self._store_term_values(self._accepted_marker_values())
         self._previous.assign(self.u)
         self._solve_count += 1
         self._nonlinear_iterations += self._solver.snes.getIterationNumber()
@@ -620,6 +639,7 @@ class FullHistoryStepper(StepperLifecycle):
             history_term.assign(0.0)
         for initial_trace_term in self._initial_trace_terms:
             initial_trace_term.assign(0.0)
+        self._clear_term_values()
         if t0 is not None:
             self.t.assign(t0)
         self._times = [self._read_time()]
@@ -642,7 +662,8 @@ class FullHistoryStepper(StepperLifecycle):
         )
         payload.update(
             {
-                "times": self._times,
+                # A copy: the stepper appends to its own list in later steps.
+                "times": list(self._times),
                 "history_count": self._history_count,
                 "time": current,
                 "dt": float(self.dt),
@@ -922,6 +943,7 @@ class FullHistoryStepper(StepperLifecycle):
             history_term.assign(0.0)
         for initial_trace_term in self._initial_trace_terms:
             initial_trace_term.assign(0.0)
+        self._clear_term_values(current=False)
         self._solve_count = solve_count
         self._failure_count = failure_count
         self._nonlinear_iterations = nonlinear_iterations

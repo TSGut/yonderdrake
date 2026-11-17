@@ -48,7 +48,7 @@ that depends on the material. The panels show the layered field, the
 homogenized field, and their difference:
 
 <p align="center">
-  <img src="./demos/demo-output/caputo-wismer-brainweb-sources-readme.gif"
+  <img src="https://raw.githubusercontent.com/TSGut/yonderdrake/main/demos/demo-output/caputo-wismer-brainweb-sources-readme.gif"
        alt="Three sources in a BrainWeb anatomical head with fractional damping"
        width="900">
 </p>
@@ -58,7 +58,7 @@ pressure at 128 exterior sensors. The panels show the true source, the
 reconstruction, and the recorded pressure:
 
 <p align="center">
-  <img src="./demos/demo-output/caputo-wismer-brainweb-imaging-readme.png"
+  <img src="https://raw.githubusercontent.com/TSGut/yonderdrake/main/demos/demo-output/caputo-wismer-brainweb-imaging-readme.png"
        alt="Vessel-shaped source, reconstructed pressure, and exterior sensor measurements in a BrainWeb head"
        width="900">
 </p>
@@ -68,7 +68,7 @@ reconstruction, and the recorded pressure:
 Classical, spectral fractional, and Riesz heat flow on a Koch snowflake:
 
 <p align="center">
-  <img src="./demos/demo-output/fractional-heat-koch-snowflake.gif"
+  <img src="https://raw.githubusercontent.com/TSGut/yonderdrake/main/demos/demo-output/fractional-heat-koch-snowflake.gif"
        alt="Classical, spectral-fractional, and Riesz heat flow on a Koch snowflake"
        width="900">
 </p>
@@ -108,8 +108,9 @@ the signatures.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for what a numerical change should
-include. LLM-assisted contributions are welcome in principle and are held to
+See
+[CONTRIBUTING.md](https://github.com/TSGut/yonderdrake/blob/main/CONTRIBUTING.md)
+for what a numerical change should include. LLM-assisted contributions are welcome in principle and are held to
 the same standards as all others. The human author remains responsible for the
 code they submit.
 

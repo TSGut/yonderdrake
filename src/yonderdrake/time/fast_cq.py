@@ -403,6 +403,7 @@ class FastObliviousCQStepper(FullHistoryStepper):
         )
         for history in self._fast_histories:
             history.append(increment)
+        self._store_term_values(self._accepted_marker_values())
         self._previous.assign(self.u)
         self._accepted_steps += 1
         self._current_time = target
@@ -507,6 +508,7 @@ class FastObliviousCQStepper(FullHistoryStepper):
             history_term.assign(0.0)
         for initial_trace in self._initial_trace_terms:
             initial_trace.assign(0.0)
+        self._clear_term_values()
         self._reset_solver_counters()
 
     def _checkpoint_metadata(self) -> dict[str, Any]:
@@ -899,6 +901,7 @@ class FastObliviousCQStepper(FullHistoryStepper):
         self._uniform_step_size = step_size
         self._fast_histories = histories
         self._last_step_size = step_size if accepted_steps else None
+        self._clear_term_values(current=False)
         self._solve_count = solve_count
         self._failure_count = failure_count
         self._nonlinear_iterations = nonlinear_iterations

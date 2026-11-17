@@ -101,23 +101,26 @@ Stepper objects
 classes below. Every class has the methods ``advance``, ``reset``,
 ``solver_stats``, ``invalidate_jacobian``, ``checkpoint_state``,
 ``restore_checkpoint``, ``save_checkpoint`` and ``load_checkpoint``. Every
-class has the properties ``history`` and ``transformed_residual``.
+class has the properties ``history``, ``term_values`` and
+``transformed_residual``.
 
 .. autoclass:: yonderdrake.time.stepper._ModalStepper()
-   :members: advance, reset, history, term_histories, oscillator_velocities,
-             term_oscillator_velocities, transformed_residual, solver_stats,
-             invalidate_jacobian, checkpoint_state, restore_checkpoint,
-             save_checkpoint, load_checkpoint
+   :members: advance, reset, history, term_histories, term_values,
+             oscillator_velocities, term_oscillator_velocities,
+             transformed_residual, solver_stats, invalidate_jacobian,
+             checkpoint_state, restore_checkpoint, save_checkpoint,
+             load_checkpoint
 
 .. autoclass:: yonderdrake.time.auxiliary_ode.AuxiliaryODEStepper()
-   :members: advance, reset, history, transformed_residual, mode_residuals,
-             appctx, solver_stats, invalidate_jacobian, checkpoint_state,
-             restore_checkpoint, save_checkpoint, load_checkpoint
+   :members: advance, reset, history, term_values, transformed_residual,
+             mode_residuals, appctx, solver_stats, invalidate_jacobian,
+             checkpoint_state, restore_checkpoint, save_checkpoint,
+             load_checkpoint
 
 .. autoclass:: yonderdrake.time.full_history.FullHistoryStepper()
-   :members: advance, reset, history, transformed_residual, solver_stats,
-             invalidate_jacobian, checkpoint_state, restore_checkpoint,
-             save_checkpoint, load_checkpoint
+   :members: advance, reset, history, term_values, transformed_residual,
+             solver_stats, invalidate_jacobian, checkpoint_state,
+             restore_checkpoint, save_checkpoint, load_checkpoint
 
 .. autoclass:: yonderdrake.time.full_history.LubichCQStepper()
    :members: solver_stats
@@ -126,8 +129,9 @@ class has the properties ``history`` and ``transformed_residual``.
    :members: solver_stats
 
 .. autoclass:: yonderdrake.time.fast_cq.FastObliviousCQStepper()
-   :members: advance, reset, history, solver_stats, checkpoint_state,
-             restore_checkpoint, save_checkpoint, load_checkpoint
+   :members: advance, reset, history, term_values, solver_stats,
+             checkpoint_state, restore_checkpoint, save_checkpoint,
+             load_checkpoint
 
 Spatial operators
 -----------------

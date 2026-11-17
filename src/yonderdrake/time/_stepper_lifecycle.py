@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from math import gamma, isclose, isfinite
 from typing import Any
 
@@ -42,6 +43,72 @@ def read_marker_parameter(operand: Any, operator_kind: str) -> float:
 
 class StepperLifecycle:
     """Argument validation and solver counters shared by every stepper."""
+
+    _term_values: tuple[Any, ...]
+    _term_values_current: bool
+
+    def _create_term_values(self, fd: Any, space: Any, count: int) -> None:
+        self._term_values = tuple(
+            fd.Function(space, name=f"time_memory_term_value_{term:02d}")
+            for term in range(count)
+        )
+        self._clear_term_values()
+
+    def _clear_term_values(self, *, current: bool = True) -> None:
+        """Zero the marker values; ``current=False`` marks them as unknown.
+
+        A checkpoint does not hold the marker values, so a restore cannot
+        recover them and ``term_values`` raises until the next accepted step.
+        """
+        for term_value in self._term_values:
+            term_value.assign(0.0)
+        self._term_values_current = current
+
+    def _store_term_values(
+        self,
+        discrete_values: Iterable[Iterable[tuple[float, Any]]],
+    ) -> None:
+        """Keep the marker values of the step that was just accepted.
+
+        ``discrete_values`` holds, for each marker, the ``(coefficient, field)``
+        pairs whose weighted sum is the marker value. Call it after the solve
+        and before the stored states move.
+        """
+        for term_value, pairs in zip(
+            self._term_values,
+            discrete_values,
+            strict=True,
+        ):
+            with term_value.dat.vec_wo as target:
+                target.set(0.0)
+                for coefficient, field in pairs:
+                    with field.dat.vec_ro as vector:
+                        target.axpy(float(coefficient), vector)
+        self._term_values_current = True
+
+    @property
+    def term_values(self) -> tuple[Any, ...]:
+        """Copies of the value of each marker in the last accepted step.
+
+        Each field is the discrete formula that replaced the marker in
+        :attr:`transformed_residual`, evaluated with the accepted ``u``. The
+        tuple has one field for each marker, in the order of ``parameters`` or
+        ``alphas``. The fields are zero before the first step and after
+        ``reset()``. With :class:`~yonderdrake.AlikhanovL21Sigma`, the value
+        belongs to the time ``t + sigma dt`` of that step.
+
+        Raises
+        ------
+        RuntimeError
+            After ``restore_checkpoint()`` or ``load_checkpoint()``, until the
+            next accepted step. A checkpoint does not hold these fields.
+        """
+        if not self._term_values_current:
+            raise RuntimeError(
+                "term_values is unknown after a checkpoint restore; it is "
+                "available again after the next accepted step"
+            )
+        return tuple(term_value.copy(deepcopy=True) for term_value in self._term_values)
 
     def _read_step_size(self) -> float:
         try:

@@ -213,7 +213,9 @@ def main(scenario: str) -> None:
     pulse_expression = 1.30 * fd.exp(-72.0 * pulse_radius_squared) - 0.52 * fd.exp(
         -18.0 * pulse_radius_squared
     )
-    forcing_time = fd.Constant(0.0)
+    # The stepper reads a load that is an expression of its time at the
+    # start of each step.
+    time = fd.Constant(0.0)
     source_expression = 0.0
     locations, source_frequencies, source_phases = source_parameters()
     for (source_x, source_y), frequency, phase in zip(
@@ -235,13 +237,12 @@ def main(scenario: str) -> None:
         source_expression += (
             0.18
             * beam
-            * fd.sin(float(frequency) * forcing_time + float(phase))
-            * (1.0 - fd.exp(-3.5 * forcing_time))
+            * fd.sin(float(frequency) * time + float(phase))
+            * (1.0 - fd.exp(-3.5 * time))
         )
     if scenario == "pulse":
         source_expression = fd.Constant(0.0)
 
-    time = fd.Constant(0.0)
     step_size = fd.Constant(args.dt)
     model_specs = (
         ("Layered tissues", layered_materials),
@@ -287,7 +288,6 @@ def main(scenario: str) -> None:
     number_of_steps = round(args.final_time / args.dt)
     for index in range(1, number_of_steps + 1):
         next_time = index * args.dt
-        forcing_time.assign(next_time)
         for key in fields:
             steppers[key].advance()
         for key, field in fields.items():

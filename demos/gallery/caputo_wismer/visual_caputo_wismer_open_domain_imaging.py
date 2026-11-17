@@ -41,24 +41,6 @@ from matplotlib import pyplot as plt  # noqa: E402
 from matplotlib import tri  # noqa: E402
 
 
-def _solver_parameters(parallel: bool) -> dict[str, Any]:
-    if parallel:
-        return {
-            "snes_type": "ksponly",
-            "ksp_type": "gmres",
-            "ksp_rtol": 1.0e-9,
-            "ksp_max_it": 500,
-            "ksp_error_if_not_converged": True,
-            "pc_type": "bjacobi",
-            "sub_pc_type": "ilu",
-        }
-    return {
-        "snes_type": "ksponly",
-        "ksp_type": "preonly",
-        "pc_type": "lu",
-    }
-
-
 def _correlation(truth: np.ndarray, image: np.ndarray) -> float:
     return float(np.corrcoef(truth, image)[0, 1])
 
@@ -187,7 +169,6 @@ def main() -> None:
         dt=args.dt,
         num_steps=num_steps,
         num_modes=args.modes,
-        solver_parameters=_solver_parameters(communicator.size > 1),
     )
     propagation = model.propagate(initial, record_history=True)
     data = propagation.sensor_data

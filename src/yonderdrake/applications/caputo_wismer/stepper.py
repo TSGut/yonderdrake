@@ -11,7 +11,11 @@ from yonderdrake.applications.caputo_wismer.sources import (
     CaputoWismerImpedanceBoundary,
 )
 from yonderdrake.time.marker import CaputoDerivative
-from yonderdrake.time.representations import BirkSong, SineDiffusive
+from yonderdrake.time.representations import (
+    AlikhanovL21Sigma,
+    BirkSong,
+    SineDiffusive,
+)
 from yonderdrake.time.stepper import TimeMemoryStepper
 
 
@@ -22,8 +26,8 @@ class CaputoWismerStepper:
     :doc:`/examples/caputo-wismer-imaging` and passes it to
     :func:`~yonderdrake.TimeMemoryStepper`. The wave operator uses the Newmark
     update with :math:`\beta` equal to ``stiffness_theta`` and
-    :math:`\gamma = 1/2`. The stepper evaluates the fractional term at the end
-    of each step.
+    :math:`\gamma = 1/2`. The stepper centres the fractional term at the time
+    level of the acceleration.
 
     Parameters
     ----------
@@ -47,7 +51,8 @@ class CaputoWismerStepper:
         The number of memory modes of the default representation, at least 1.
     volume_source : ufl.core.expr.Expr, optional
         The volume load :math:`f`. The default is a new field with the value
-        zero, stored as the attribute ``volume_source``.
+        zero, stored as the attribute ``volume_source``. The stepper reads a
+        load that is an expression of ``t`` at the start of the step.
     boundary_source : ufl.core.expr.Expr, optional
         The boundary load :math:`g` on the whole boundary. The default is a new
         field with the value zero, stored as the attribute ``boundary_source``.
@@ -75,9 +80,14 @@ class CaputoWismerStepper:
         The arguments of the same name as tuples.
     previous, older : firedrake.Function
         The pressure one step and two steps before ``u``.
+    memory_previous, memory_older : tuple of firedrake.Function
+        The discrete fractional derivative of ``previous`` and of ``older``,
+        one field for each material. Materials with the same ``alpha`` share
+        a field.
     volume_source, boundary_source
-        The two loads. Assign new values to the default fields before each
-        :meth:`advance` to drive the equation.
+        The two loads. The update needs their value at ``t``, the start of
+        the step. Before each :meth:`advance`, assign that value to a load
+        field. A load that is an expression of ``t`` needs no assignment.
     residual : ufl.form.Form
         The residual that :func:`~yonderdrake.TimeMemoryStepper` received.
 
@@ -87,30 +97,60 @@ class CaputoWismerStepper:
         If Firedrake is not installed.
     TypeError
         If ``materials`` or ``boundaries`` holds an object of another class, or
-        if ``stiffness_theta`` is not a real number.
+        if ``stiffness_theta`` or the ``alpha`` of a material is not a real
+        number.
     ValueError
         If ``materials`` is empty, if ``num_modes`` is not a positive ``int``,
         or if ``stiffness_theta`` is outside the closed interval
         :math:`[0, 1]`.
     NotImplementedError
         If ``u`` is not on a scalar ``CG`` space, or if ``representation`` is a
-        :class:`~yonderdrake.SineDiffusive` object.
+        :class:`~yonderdrake.SineDiffusive` or
+        :class:`~yonderdrake.AlikhanovL21Sigma` object.
 
     Notes
     -----
     The constructor also raises under the conditions of
     :func:`~yonderdrake.TimeMemoryStepper`.
 
-    Without damping, the update is second order and has no numerical
-    dissipation for every :math:`\beta`. The stepper evaluates the fractional
-    term at the end of each step, so the update with damping is first order.
-    It uses the second difference of a uniform time grid, so keep ``dt``
-    constant.
+    The stepper centres the update at ``t``, the time of ``previous``. The
+    fractional term has the weights :math:`1/4`, :math:`1/2` and :math:`1/4`
+    on the discrete derivative at ``t + dt``, ``t`` and ``t - dt``. The two
+    stored derivatives start at zero. The update uses the second difference
+    of a uniform time grid, so keep ``dt`` constant.
+
+    The update is second order in time with and without damping, for the
+    default representation and for ``LubichCQ(order="bdf2")``. Without
+    damping, it has no numerical dissipation for every :math:`\beta`.
+    ``tests/integration/test_caputo_wismer_firedrake.py`` measures the error of
+    one eigenmode against the exact fractional oscillator. The test uses
+    ``alpha=0.3``, a damping of 0.05 and 20, 40 and 80 steps to time 1. The
+    errors are 1.39e-3, 3.47e-4 and 8.66e-5.
+
+    Two conditions lower the convergence order in time:
+
+    - A method of lower convergence order limits the update to that order.
+      These are :class:`~yonderdrake.FullHistory`, ``LubichCQ(order="bdf1")``
+      and :class:`~yonderdrake.FastObliviousCQ`.
+    - A nonzero initial velocity with damping. The fractional derivative of
+      the pressure then starts like :math:`t^{1-\alpha}`. With ``alpha=0.8``
+      and a damping of 0.2, the same test file measures the convergence
+      orders 1.37 and 1.29.
+
+    Damping keeps the stability of the lossless update. The update has no
+    step limit for :math:`\beta \geq 1/4`, and :math:`\beta = 0` keeps the
+    limit of the central difference. A mode with ``dt`` times its angular
+    frequency far above 2 alternates in sign from step to step. The three
+    weights cancel on such a mode, so the update attenuates it weakly.
 
     The start is second order: the constructor solves a mass system for the
     initial acceleration. That solve reads the loads at construction. It
     assumes Dirichlet values that are constant in time and sets the
     acceleration to zero on their part of the boundary.
+
+    To restart a run, store ``u``, ``previous``, ``older``, ``memory_previous``
+    and ``memory_older`` with the checkpoint of :attr:`fractional_stepper`.
+    Restore all of them before the next :meth:`advance`.
     """
 
     def __init__(
@@ -133,6 +173,7 @@ class CaputoWismerStepper:
     ) -> None:
         try:
             import firedrake as fd
+            import ufl
         except ImportError as error:
             raise RuntimeError(
                 "CaputoWismerStepper requires an active Firedrake environment"
@@ -186,8 +227,29 @@ class CaputoWismerStepper:
             raise NotImplementedError(
                 "SineDiffusive is available through the time steppers only"
             )
+        # L2-1-sigma moves u to t + sigma dt in the whole residual, which
+        # breaks the three-level wave update.
+        if isinstance(self.representation, AlikhanovL21Sigma):
+            raise NotImplementedError(
+                "AlikhanovL21Sigma is available through the time steppers only"
+            )
         self.previous = u.copy(deepcopy=True)
         self.older = u.copy(deepcopy=True)
+        try:
+            orders = tuple(float(material.alpha) for material in material_values)
+        except (TypeError, ValueError) as error:
+            raise TypeError("alpha must be a real scalar") from error
+        # One pair of stored derivatives for each order: the derivative of u
+        # depends on alpha only, so materials with the same alpha share it.
+        self._memory_levels = {
+            alpha: (
+                fd.Function(space, name=f"caputo_wismer_memory_previous_{index:02d}"),
+                fd.Function(space, name=f"caputo_wismer_memory_older_{index:02d}"),
+            )
+            for index, alpha in enumerate(dict.fromkeys(orders))
+        }
+        self.memory_previous = tuple(self._memory_levels[alpha][0] for alpha in orders)
+        self.memory_older = tuple(self._memory_levels[alpha][1] for alpha in orders)
         self.volume_source = (
             fd.Function(space, name="caputo_wismer_volume_source")
             if volume_source is None
@@ -198,6 +260,16 @@ class CaputoWismerStepper:
             if boundary_source is None
             else boundary_source
         )
+
+        # TimeMemoryStepper evaluates the residual at t + dt. The update is
+        # centred at t, so a load that is an expression of t moves back by dt.
+        def load_at_start(load: Any) -> Any:
+            if isinstance(t, ufl.core.expr.Expr) and isinstance(
+                load, ufl.core.expr.Expr
+            ):
+                return ufl.replace(load, {t: t - dt})
+            return load
+
         test = fd.TestFunction(space)
         # A plain zero damping or impedance coefficient would otherwise fold
         # its whole term to a domainless UFL zero.
@@ -227,17 +299,28 @@ class CaputoWismerStepper:
             ),
             0,
         )
+        # The weights 1/4, 1/2, 1/4 centre the fractional term at the time of
+        # ``previous``, where the acceleration and the stiffness are centred.
         memory = sum(
             (
                 fd.inner(
                     material.indicator
                     * (material.damping + domain_zero)
                     / material.density
-                    * fd.grad(CaputoDerivative(u, material.alpha)),
+                    * fd.grad(
+                        0.25 * CaputoDerivative(u, material.alpha)
+                        + 0.5 * memory_previous
+                        + 0.25 * memory_older
+                    ),
                     fd.grad(test),
                 )
                 * fd.dx
-                for material in material_values
+                for material, memory_previous, memory_older in zip(
+                    material_values,
+                    self.memory_previous,
+                    self.memory_older,
+                    strict=True,
+                )
             ),
             0,
         )
@@ -259,8 +342,8 @@ class CaputoWismerStepper:
             + stiffness
             + memory
             + boundary
-            - fd.inner(self.volume_source, test) * fd.dx
-            - fd.inner(self.boundary_source, test) * fd.ds
+            - fd.inner(load_at_start(self.volume_source), test) * fd.dx
+            - fd.inner(load_at_start(self.boundary_source), test) * fd.ds
         )
         self.residual = residual
         self._bcs = bcs
@@ -275,6 +358,16 @@ class CaputoWismerStepper:
             bcs=bcs,
             solver_parameters=solver_parameters,
             appctx=appctx,
+        )
+        # The modal class names the orders ``parameters``, the direct classes
+        # ``alphas``; both follow the order of ``term_values``.
+        self._marker_orders = tuple(
+            float(order)
+            for order in (
+                self._stepper.alphas
+                if hasattr(self._stepper, "alphas")
+                else self._stepper.parameters
+            )
         )
         self._start_three_level_history(initial_velocity)
 
@@ -365,11 +458,17 @@ class CaputoWismerStepper:
         -----
         The method calls ``advance()`` of :attr:`fractional_stepper` and raises
         under its conditions (:ref:`stepper-objects`). After a failed solve,
-        ``previous`` and ``older`` keep their values.
+        ``previous``, ``older`` and the stored derivatives keep their values.
         """
         self._stepper.advance()
         self.older.assign(self.previous)
         self.previous.assign(self.u)
+        # Two markers of the same order hold the same value, so one of them
+        # serves the shared pair.
+        values = dict(zip(self._marker_orders, self._stepper.term_values, strict=True))
+        for alpha, (memory_previous, memory_older) in self._memory_levels.items():
+            memory_older.assign(memory_previous)
+            memory_previous.assign(values[alpha])
 
     def reset(
         self,
@@ -380,8 +479,9 @@ class CaputoWismerStepper:
     ) -> None:
         """Start again from a new initial pressure.
 
-        The method assigns ``u0`` to ``u`` and ``previous``, computes ``older`` as
-        the constructor does, and clears the memory of the fractional term.
+        The method assigns ``u0`` to ``u`` and ``previous`` and computes ``older``
+        as the constructor does. It clears the memory of the fractional term
+        and sets ``memory_previous`` and ``memory_older`` to zero.
 
         Parameters
         ----------
@@ -396,6 +496,9 @@ class CaputoWismerStepper:
         self.u.assign(u0)
         self.previous.assign(self.u)
         self._start_three_level_history(initial_velocity)
+        for memory_previous, memory_older in self._memory_levels.values():
+            memory_previous.assign(0.0)
+            memory_older.assign(0.0)
         self._stepper.reset(self.u, t0=t0)
 
     def solver_stats(self) -> dict[str, Any]:

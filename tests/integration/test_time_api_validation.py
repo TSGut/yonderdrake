@@ -21,6 +21,7 @@ from yonderdrake import (  # noqa: E402
     Recurrence,
     RiemannLiouvilleDerivative,
     SineDiffusive,
+    SumOfExponentials,
     TimeMemoryStepper,
 )
 from yonderdrake.time.coefficients import (  # noqa: E402
@@ -669,3 +670,185 @@ def test_auxiliary_failed_solve_restores_physical_and_mode_state() -> None:
         strict=True,
     ):
         assert fd.norm(observed - expected) == 0.0
+
+
+TERM_VALUE_VARIANTS = [
+    *TIME_VARIANTS,
+    pytest.param(BirkSong(2), Recurrence(interpolant="linear"), id="recurrence-linear"),
+    pytest.param(
+        SumOfExponentials(target_error=1.0e-4, t_final=1.0, min_step=0.1),
+        Recurrence(),
+        id="sum-of-exponentials",
+    ),
+    pytest.param(LubichCQ(order="bdf1"), None, id="lubich-bdf1"),
+    pytest.param(LubichCQ(order="bdf2"), None, id="lubich-bdf2"),
+    pytest.param(AlikhanovL21Sigma(), None, id="alikhanov"),
+    pytest.param(
+        FastObliviousCQ(num_levels=4, nodes_per_level=4, direct_steps=6),
+        None,
+        id="fast-cq",
+    ),
+]
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("representation,formulation", TERM_VALUE_VARIANTS)
+def test_term_values_hold_the_marker_of_the_accepted_step(
+    representation,
+    formulation,
+) -> None:
+    alpha = 0.5
+    mesh = fd.UnitIntervalMesh(2)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    (x,) = fd.SpatialCoordinate(mesh)
+    initial = fd.Function(space).interpolate(1.0 + x)
+    u, time, dt, stepper = make_stepper(
+        mesh,
+        representation,
+        formulation,
+        alpha=alpha,
+        u0=initial,
+        solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+    )
+    # L2-1-sigma evaluates the whole residual at t + sigma dt.
+    sigma = 1.0 - 0.5 * alpha if isinstance(representation, AlikhanovL21Sigma) else 1.0
+
+    def step_and_check() -> None:
+        previous = u.copy(deepcopy=True)
+        stepper.advance()
+        time.assign(time + dt)
+        # The residual is D u + u = 0 against every test function, and the
+        # mass matrix is invertible, so the discrete derivative is -u.
+        (value,) = stepper.term_values
+        assert fd.norm(value + sigma * u + (1.0 - sigma) * previous) < 1.0e-12
+        assert fd.norm(value) > 0.1
+
+    (value,) = stepper.term_values
+    assert value.function_space() == space
+    assert fd.norm(value) == 0.0
+    # Eight steps take FastObliviousCQ past its direct steps.
+    for _ in range(8):
+        step_and_check()
+
+    # The property returns copies.
+    stepper.term_values[0].assign(7.0)
+    assert fd.norm(stepper.term_values[0] - 7.0) > 1.0
+
+    state = stepper.checkpoint_state()
+    step_and_check()
+    stepper.restore_checkpoint(state)
+    with pytest.raises(RuntimeError, match="unknown after a checkpoint restore"):
+        _ = stepper.term_values
+    step_and_check()
+
+    stepper.reset(initial, t0=0.0)
+    assert fd.norm(stepper.term_values[0]) == 0.0
+    step_and_check()
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize(
+    "representation,formulation",
+    [
+        pytest.param(BirkSong(2), Recurrence(), id="recurrence"),
+        pytest.param(FullHistory(), None, id="full-history"),
+        pytest.param(SineDiffusive(2), Oscillator(), id="oscillator"),
+    ],
+)
+def test_term_values_follow_the_marker_order(representation, formulation) -> None:
+    mesh = fd.UnitIntervalMesh(2)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    (x,) = fd.SpatialCoordinate(mesh)
+    u = fd.Function(space).interpolate(1.0 + x)
+    initial = u.copy(deepcopy=True)
+    test = fd.TestFunction(space)
+    step_size = 0.1
+    residual = (
+        fd.inner(CaputoDerivative(u, 0.3), test)
+        + 2.0 * fd.inner(CaputoDerivative(u, 0.7), test)
+        + fd.inner(u, test)
+    ) * fd.dx
+    options = {} if formulation is None else {"formulation": formulation}
+    stepper = TimeMemoryStepper(
+        residual,
+        representation,
+        fd.Constant(0.0),
+        fd.Constant(step_size),
+        u,
+        solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+        **options,
+    )
+    stepper.advance()
+    orders = stepper.alphas if formulation is None else stepper.parameters
+    values = stepper.term_values
+    assert sorted(orders) == [0.3, 0.7]
+    assert len(values) == 2
+    # In the first step each marker is its closed-form weight times u^1 - u^0.
+    for order, value in zip(orders, values, strict=True):
+        weight = first_step_implicit_weight(
+            representation,
+            formulation,
+            order,
+            step_size,
+        )
+        assert fd.norm(value - weight * (u - initial)) < 1.0e-12 * weight
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize(
+    "representation,formulation",
+    [
+        pytest.param(BirkSong(2), Recurrence(), id="recurrence"),
+        pytest.param(BirkSong(2), AuxiliaryODE(), id="auxiliary"),
+        pytest.param(FullHistory(), None, id="full-history"),
+    ],
+)
+def test_term_values_include_the_riemann_liouville_trace(
+    representation,
+    formulation,
+) -> None:
+    alpha, step_size = 0.5, 0.1
+    mesh = fd.UnitIntervalMesh(2)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    (x,) = fd.SpatialCoordinate(mesh)
+    u = fd.Function(space).interpolate(1.0 + x)
+    initial = u.copy(deepcopy=True)
+    test = fd.TestFunction(space)
+    residual = (
+        fd.inner(RiemannLiouvilleDerivative(u, alpha), test) + fd.inner(u, test)
+    ) * fd.dx
+    options = {} if formulation is None else {"formulation": formulation}
+    stepper = TimeMemoryStepper(
+        residual,
+        representation,
+        fd.Constant(0.0),
+        fd.Constant(step_size),
+        u,
+        solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+        **options,
+    )
+    stepper.advance()
+    (value,) = stepper.term_values
+    weight = first_step_implicit_weight(representation, formulation, alpha, step_size)
+    trace = step_size ** (-alpha) / gamma(1.0 - alpha)
+    assert fd.norm(value - weight * (u - initial) - trace * initial) < 1.0e-12
+    assert fd.norm(value + u) < 1.0e-12
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("representation,formulation", TIME_VARIANTS)
+def test_term_values_keep_the_last_accepted_step_after_a_failed_solve(
+    representation,
+    formulation,
+) -> None:
+    mesh = fd.UnitIntervalMesh(1)
+    _, _, _, stepper = make_stepper(
+        mesh,
+        representation,
+        formulation,
+        solver_parameters={"snes_max_it": 0},
+    )
+    with pytest.raises(fd.ConvergenceError):
+        stepper.advance()
+    assert stepper.solver_stats()["failures"] == 1
+    assert fd.norm(stepper.term_values[0]) == 0.0

@@ -48,7 +48,7 @@ def _solver_parameters(parameters: Any, *, parallel: bool) -> dict[str, Any]:
         return {
             "snes_type": "ksponly",
             "ksp_type": "gmres",
-            "ksp_rtol": 1.0e-9,
+            "ksp_rtol": 1.0e-12,
             "ksp_max_it": 500,
             "ksp_error_if_not_converged": True,
             "pc_type": "bjacobi",
@@ -172,11 +172,12 @@ class CaputoWismerModel:
         :class:`~yonderdrake.BirkSong` with ``num_modes`` memory modes.
     stiffness_theta : float, optional
         The Newmark parameter :math:`\beta` of a model without ``pml``, from 0
-        through 1. The default 0 is the explicit central difference, which
-        needs a ``dt`` within the CFL limit of the mesh.
+        through 1. The default 0 is the explicit central difference. The
+        Notes give the step limit.
     solver_parameters : dict, optional
         The PETSc options of the linear solve of each step. The default is LU
-        on one MPI rank, and GMRES with block Jacobi and ILU on several.
+        on one MPI rank. On several ranks it is GMRES with block Jacobi, ILU
+        and the relative tolerance ``1e-12``.
 
     Attributes
     ----------
@@ -246,6 +247,14 @@ class CaputoWismerModel:
     velocity and the PML fields with the trapezoidal rule, and
     ``stiffness_theta`` does not apply. Both updates average the fractional
     term over two time levels.
+
+    The Newmark update has a step limit on the product of ``dt`` and
+    :math:`\omega`, the largest angular frequency of the discrete wave
+    operator. Without attenuation, the product must stay below
+    :math:`2/\sqrt{1-4\beta}`, and :math:`\beta \geq 1/4` has no limit. With
+    attenuation, the average of the fractional term lowers the limit to
+    :math:`1/\sqrt{1/2-\beta}`: 1.41 for :math:`\beta = 0` and 2 for
+    :math:`\beta = 1/4`. Then :math:`\beta \geq 1/2` has no limit.
 
     With ``pml`` and its ``outer_boundary`` set, the model sets the pressure
     to zero on the boundary of the mesh.

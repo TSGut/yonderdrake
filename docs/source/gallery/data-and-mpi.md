@@ -29,26 +29,27 @@ tolerance.
 ## Imaging results and the number of ranks
 
 The forward and adjoint wave solves of the imaging scripts use the distributed
-mesh. The iterative method uses L-BFGS-B of SciPy on one rank and BLMVM of
-PETSc TAO on several ranks ({doc}`../examples/caputo-wismer-imaging`). The two
-optimizers stop at different iterates, so the images of the iterative method
-change with the number of ranks.
+mesh. The iterative method uses the same optimizer on every number of ranks
+({doc}`../examples/caputo-wismer-imaging`). One rank solves each linear system
+with LU. Several ranks use GMRES with the relative tolerance `1e-12`.
 
 The table gives one run of `visual_circular_sensor_imaging.py` with its
 default arguments on one rank and on two ranks. The error and the peak ratio
 are the two numbers in the panel titles ({ref}`sensor-array-vessel-imaging`).
+Each reconstruction stopped at the cap of 100 iterations.
 
 | Quantity | One rank | Two ranks |
 | --- | --- | --- |
-| Run time | 1 min 47 s | 9 min 53 s |
-| Iterations, true material map | 31 | 100 |
-| Final objective, true material map | 2.2e-4 | 2.4e-6 |
-| Error and peak ratio, true material map | 0.94, 0.18 | 0.89, 0.33 |
-| Iterations, homogenized material | 19 | 100 |
-| Error and peak ratio, homogenized material | 0.99, 0.03 | 0.97, 0.08 |
+| Final objective, true material map | 2.8e-6 | 3.2e-6 |
+| Error and peak ratio, true material map | 0.89, 0.35 | 0.89, 0.34 |
+| Final objective, homogenized material | 1.4e-1 | 1.4e-1 |
+| Error and peak ratio, homogenized material | 0.97, 0.08 | 0.98, 0.07 |
 
-The sensor data of the two runs agree to `4.2e-6` of their largest value. The
-two time-reversal images agree to `5.0e-5`.
+The sensor data of the two runs agree to `9e-10` of their largest value. The
+two time-reversal images, sampled at 64 points, agree to `3e-10`. After one
+iteration of the optimizer, the objectives agree to seven digits. The optimizer
+amplifies the remaining difference over 100 iterations, so the two images of
+the iterative method differ in the second digit.
 
 ## BrainWeb data
 

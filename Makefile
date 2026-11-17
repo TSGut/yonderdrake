@@ -4,7 +4,7 @@ MPIEXEC_FLAGS ?=
 
 GALLERY_SMOKE_OUTPUT ?= build/gallery-smoke
 
-.PHONY: clean coverage docs lint mpi mpi-2 mpi-2-gallery mpi-4 tests visuals
+.PHONY: clean coverage docs lint mpi mpi-2 mpi-2-gallery mpi-4 notebooks tests visuals
 
 docs:
 	$(MAKE) -C docs html
@@ -16,6 +16,12 @@ visuals:
 
 tests:
 	$(PYTHON) -m pytest -m "not parallel and not performance"
+
+# Runs the code cells of every notebook. The first line fails when a package
+# is missing, where pytest would skip the notebooks.
+notebooks:
+	$(PYTHON) -c "import firedrake, matplotlib, mpmath"
+	$(PYTHON) -m pytest tests/notebooks
 
 clean:
 	rm -rf build dist docs/build benchmarks/benchmarks-output src/*.egg-info

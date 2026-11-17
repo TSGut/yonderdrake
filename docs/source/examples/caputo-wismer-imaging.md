@@ -69,12 +69,19 @@ The model has these controls:
   another diffusive representation as `representation=`.
 - `stiffness_theta` is the Newmark parameter $\beta$ of a model without PML,
   with $\gamma=1/2$. The default $\beta=0$ is the explicit central
-  difference, so `dt` must satisfy the CFL restriction of the mesh. A value
-  $\beta\ge1/4$ is unconditionally stable.
+  difference. The step limit applies to the product of `dt` and $\omega$, the
+  largest angular frequency of the discrete wave operator. Without
+  attenuation, the product must stay below $2/\sqrt{1-4\beta}$, and
+  $\beta\ge1/4$ has no limit. With attenuation, it must stay below
+  $1/\sqrt{1/2-\beta}$, which is 1.41 for $\beta=0$ and 2 for $\beta=1/4$,
+  and $\beta\ge1/2$ has no limit.
 - `attenuation` is `"dissipative"` by default. `"none"` removes the fractional
   term. `"reversed"` changes its sign and requires
   `attenuation_filter_length`
   ({ref}`time-reversal-and-attenuation-compensation`).
+- `solver_parameters` are the PETSc options of the linear solve of each step.
+  The default is LU on one MPI rank. On several ranks it is GMRES with block
+  Jacobi, ILU and the relative tolerance `1e-12`.
 
 Every $\beta$ gives a second-order update without numerical dissipation. Any
 observed decay therefore comes from the fractional attenuation, the impedance
@@ -82,9 +89,19 @@ boundaries, or the PML. The model centres the fractional term in time as well:
 it averages the memory sum over two time levels.
 
 `CaputoWismerStepper` advances the same equation one step at a time in a
-user-written loop. It defaults to $\beta=1/4$ and evaluates the fractional
-term at the end of each step, as `TimeMemoryStepper` does. With damping, that
-evaluation makes the stepper first order in time.
+user-written loop. It defaults to $\beta=1/4$. It centres the fractional term
+with the weights $1/4$, $1/2$ and $1/4$ on three time levels. Its update with
+damping is therefore second order in time as well. With these weights,
+attenuation does not change the step limit: the stepper has no limit for
+$\beta\ge1/4$.
+
+`tests/integration/test_caputo_wismer_firedrake.py` measures that convergence
+order on one eigenmode with $\alpha=0.3$ and a damping of 0.05. The error at
+time 1 is $3.47\times10^{-4}$ with 40 steps and $8.66\times10^{-5}$ with 80
+steps. The class reference lists the conditions that lower the convergence
+order. The update needs each load at the start of the step. Assign that
+value to a load field before each `advance()`. A load that is an expression of
+`t` needs no assignment.
 
 ## Sensors
 
@@ -250,9 +267,9 @@ quick_backprojection = reconstruct_initial_pressure(
 
 The iterative method minimizes the regularized sensor misfit. It starts from a
 scaled adjoint image and enforces positivity by default. The optimizer is
-L-BFGS-B in serial and PETSc TAO on more than one MPI rank. It stops at the
-tolerance `1e-5` or after 100 iterations. Set `tolerance` and
-`max_iterations` to change either.
+BLMVM of PETSc TAO with positivity and LMVM without, on every number of MPI
+ranks. It stops when the gradient meets the tolerance `1e-5` or after 100
+iterations. Set `tolerance` and `max_iterations` to change either.
 
 The result records convergence, the objective history, the function
 evaluations, and the forward and adjoint timings.

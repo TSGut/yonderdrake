@@ -21,14 +21,12 @@ matplotlib.use("Agg")
 try:
     from ._gallery_path import add_gallery_path
     from ._imaging import (
-        _solver_parameters,
         reconstruct_sensor_data,
         vessel_values,
     )
 except ImportError:
     from _gallery_path import add_gallery_path
     from _imaging import (
-        _solver_parameters,
         reconstruct_sensor_data,
         vessel_values,
     )
@@ -238,7 +236,6 @@ def main() -> None:
     )
     heterogeneous, homogeneous = _materials(fd, mesh)
     num_steps = round(args.final_time / args.dt)
-    solver_parameters = _solver_parameters(communicator.size > 1)
     forward_model = CaputoWismerModel(
         space,
         materials=heterogeneous,
@@ -247,7 +244,6 @@ def main() -> None:
         num_steps=num_steps,
         num_modes=args.modes,
         boundaries=(CaputoWismerImpedanceBoundary(coefficient=1.0 / 0.96),),
-        solver_parameters=solver_parameters,
     )
     data = forward_model.propagate(initial_pressure).sensor_data
     assert data is not None
@@ -260,7 +256,6 @@ def main() -> None:
         num_steps=num_steps,
         num_modes=args.modes,
         boundaries=(CaputoWismerImpedanceBoundary(coefficient=1.0 / 0.96),),
-        solver_parameters=solver_parameters,
     )
 
     reconstruction_specs = (

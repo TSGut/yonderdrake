@@ -28,7 +28,6 @@ try:
     )
     from ._gallery_path import add_gallery_path
     from ._imaging import (
-        _solver_parameters,
         reconstruct_sensor_data,
         vessel_values,
     )
@@ -49,7 +48,6 @@ except ImportError:
     )
     from _gallery_path import add_gallery_path
     from _imaging import (
-        _solver_parameters,
         reconstruct_sensor_data,
         vessel_values,
     )
@@ -260,7 +258,6 @@ def main() -> None:
     )
     heterogeneous, homogeneous = _materials(fd, mesh, labels)
     num_steps = round(args.final_time / args.dt)
-    solver_parameters = _solver_parameters(communicator.size > 1)
     bath = REGION_PARAMETERS["bath"]
     boundary_impedance = 1.0 / (bath["density"] * bath["speed"])
     forward_model = CaputoWismerModel(
@@ -275,7 +272,6 @@ def main() -> None:
                 coefficient=boundary_impedance,
             ),
         ),
-        solver_parameters=solver_parameters,
     )
     data = forward_model.propagate(initial_pressure).sensor_data
     assert data is not None
@@ -292,7 +288,6 @@ def main() -> None:
                 coefficient=boundary_impedance,
             ),
         ),
-        solver_parameters=solver_parameters,
     )
 
     reconstruction_specs = (

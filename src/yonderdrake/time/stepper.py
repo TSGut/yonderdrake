@@ -250,6 +250,7 @@ class _ModalStepper(StepperLifecycle):
         )
         for initial_trace_term in self._initial_trace_terms:
             initial_trace_term.assign(0.0)
+        self._create_term_values(fd, self._space, len(markers))
 
         replacements = {
             marker: (
@@ -682,6 +683,20 @@ class _ModalStepper(StepperLifecycle):
                                     mode_vector.axpy(
                                         float(old_value), old_increment_vector
                                     )
+        # _increment holds u - _previous of the accepted step.
+        self._store_term_values(
+            (
+                (1.0, history_term),
+                (float(implicit_weight), self._increment),
+                (1.0, initial_trace_term),
+            )
+            for history_term, implicit_weight, initial_trace_term in zip(
+                self._history_terms,
+                self._implicit_weights,
+                self._initial_trace_terms,
+                strict=True,
+            )
+        )
         if self._penultimate is not None:
             self._penultimate.assign(self._previous)
         self._previous.assign(self.u)
@@ -829,6 +844,7 @@ class _ModalStepper(StepperLifecycle):
             history_term.assign(0.0)
         for initial_trace_term in self._initial_trace_terms:
             initial_trace_term.assign(0.0)
+        self._clear_term_values()
         if t0 is not None:
             self.t.assign(t0)
         self._lower_limit = self._read_time()
@@ -1224,6 +1240,7 @@ class _ModalStepper(StepperLifecycle):
         self._lower_limit = checkpoint_lower_limit
         for initial_trace_term in self._initial_trace_terms:
             initial_trace_term.assign(0.0)
+        self._clear_term_values(current=False)
         self._solve_count = solve_count
         self._failure_count = failure_count
         self._nonlinear_iterations = nonlinear_iterations

@@ -129,7 +129,9 @@ def test_distributed_caputo_wismer_pml_adjoint_two_ranks() -> None:
     assert data is not None
     observed = float(np.sum(data * values))
     expected = float(fd.assemble(truth * model.adjoint(values) * fd.dx))
-    assert observed == pytest.approx(expected, rel=2.0e-9, abs=2.0e-9)
+    # The default GMRES tolerance 1e-12 gives a mismatch near 4e-14. The
+    # tolerance 1e-9 gives 1e-10 and fails this bound.
+    assert observed == pytest.approx(expected, rel=1.0e-11, abs=0.0)
     compensated = time_reverse_sensor_data(
         model,
         data,

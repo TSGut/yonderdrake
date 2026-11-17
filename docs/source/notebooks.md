@@ -10,7 +10,8 @@ a time, with plots along the way.
 
 Run them in an activated Firedrake environment with `jupyter` installed. They
 also need `matplotlib` and `mpmath`. The repository stores them without
-outputs, so each run produces its own figures.
+outputs, so each run produces its own figures. `make notebooks` runs the code
+cells of both notebooks without Jupyter. The CI runs that target.
 
 A Jupyter kernel is a single process, so the notebooks run in serial. For a
 larger problem, run a script under MPI ({doc}`examples/solvers-and-mpi`). MPI

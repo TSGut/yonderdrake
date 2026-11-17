@@ -8,7 +8,6 @@ from time import perf_counter
 from typing import Any, Literal
 
 import numpy as np
-from scipy.optimize import minimize
 
 from yonderdrake.applications.caputo_wismer.propagation import (
     AttenuationMode,
@@ -47,7 +46,8 @@ class CaputoWismerReconstruction:
     objective_history : tuple of float
         The value of the objective at each evaluation, in order.
     message : str
-        The reason for which the optimizer stopped.
+        The reason for which the optimizer stopped, as PETSc TAO names it, for
+        example ``CONVERGED_GATOL`` or ``DIVERGED_MAXITS``.
     function_evaluations : int
         The number of evaluations of the objective and its gradient.
     forward_seconds : float
@@ -232,7 +232,7 @@ class CaputoWismerInverseProblem:
         direction *= scale
         return direction
 
-    def _solve_distributed(
+    def _minimize(
         self,
         *,
         max_iterations: int,
@@ -279,13 +279,17 @@ class CaputoWismerInverseProblem:
             tao.solve(solution_vector)
 
         iterations, objective, _, _, _, reason = tao.getSolutionStatus()
+        reasons = PETSc.TAO.ConvergedReason
+        names = {
+            getattr(reasons, name): name for name in vars(reasons) if name.isupper()
+        }
         result = CaputoWismerReconstruction(
             pressure=solution.copy(deepcopy=True),
             converged=int(reason) > 0,
             iterations=int(iterations),
             objective=float(objective),
             objective_history=tuple(history),
-            message=str(reason),
+            message=names.get(int(reason), str(reason)),
             function_evaluations=self._function_evaluations,
             forward_seconds=self._forward_seconds,
             adjoint_seconds=self._adjoint_seconds,
@@ -306,8 +310,8 @@ class CaputoWismerInverseProblem:
     ) -> CaputoWismerReconstruction:
         """Minimize the objective and return the result with its diagnostics.
 
-        The optimizer is L-BFGS-B of SciPy on one MPI rank. On several MPI ranks
-        it is BLMVM of PETSc TAO with ``positivity`` and LMVM without.
+        The optimizer is BLMVM of PETSc TAO with ``positivity`` and LMVM
+        without, on every number of MPI ranks.
 
         Parameters
         ----------
@@ -340,8 +344,8 @@ class CaputoWismerInverseProblem:
 
         Notes
         -----
-        L-BFGS-B receives ``tolerance`` as ``ftol`` and ``gtol``. TAO receives it
-        as the absolute and the two relative gradient tolerances.
+        TAO receives ``tolerance`` as the absolute and the two relative gradient
+        tolerances.
         """
         _positive_integer(max_iterations, "max_iterations")
         tolerance_value = _nonnegative_real(tolerance, "tolerance")
@@ -361,50 +365,11 @@ class CaputoWismerInverseProblem:
             )
         else:
             self._candidate.assign(0.0)
-        if self.space.mesh().comm.size > 1:
-            return self._solve_distributed(
-                max_iterations=max_iterations,
-                tolerance=tolerance_value,
-                positivity=positivity,
-                started=started,
-            )
-
-        initial_values = np.asarray(
-            self._candidate.dat.data_ro, dtype=np.float64
-        ).copy()
-        history: list[float] = []
-
-        def objective(values: np.ndarray) -> tuple[float, np.ndarray]:
-            self._candidate.dat.data[:] = values
-            value, gradient = self.objective_gradient(self._candidate)
-            history.append(value)
-            return value, np.asarray(gradient.dat.data_ro, dtype=np.float64).copy()
-
-        result = minimize(
-            objective,
-            initial_values,
-            method="L-BFGS-B",
-            jac=True,
-            bounds=[(0.0, None)] * initial_values.size if positivity else None,
-            options={
-                "ftol": tolerance_value,
-                "gtol": tolerance_value,
-                "maxiter": max_iterations,
-            },
-        )
-        pressure = self.model._function("kaltenbacher_initial_pressure")
-        pressure.dat.data[:] = result.x
-        return CaputoWismerReconstruction(
-            pressure=pressure,
-            converged=bool(result.success),
-            iterations=int(result.nit),
-            objective=float(result.fun),
-            objective_history=tuple(history),
-            message=str(result.message),
-            function_evaluations=self._function_evaluations,
-            forward_seconds=self._forward_seconds,
-            adjoint_seconds=self._adjoint_seconds,
-            elapsed_seconds=perf_counter() - started,
+        return self._minimize(
+            max_iterations=max_iterations,
+            tolerance=tolerance_value,
+            positivity=positivity,
+            started=started,
         )
 
 

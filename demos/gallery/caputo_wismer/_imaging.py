@@ -13,21 +13,6 @@ from yonderdrake.applications import (
 )
 
 
-def _solver_parameters(parallel: bool) -> dict[str, Any]:
-    if parallel:
-        return {
-            "snes_type": "ksponly",
-            "ksp_type": "cg",
-            "ksp_rtol": 1.0e-8,
-            "pc_type": "gamg",
-        }
-    return {
-        "snes_type": "ksponly",
-        "ksp_type": "preonly",
-        "pc_type": "lu",
-    }
-
-
 def reconstruct_sensor_data(
     model: CaputoWismerModel,
     sensor_data: np.ndarray,

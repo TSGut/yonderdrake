@@ -152,6 +152,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
             name="fractional_initial_trace_term",
         )
         self._initial_trace_term.assign(0.0)
+        self._create_term_values(fd, space, 1)
         self._previous_modes = tuple(
             fd.Function(space, name=f"auxiliary_previous_mode_{index:04d}")
             for index in range(self.spectrum.rates.size)
@@ -360,6 +361,20 @@ class AuxiliaryODEStepper(StepperLifecycle):
 
         state_subfunctions = self._state.subfunctions
         self.u.assign(state_subfunctions[0])
+        self._store_term_values(
+            (
+                (
+                    (float(self._local_correction), self.u),
+                    (-float(self._local_correction), self._previous),
+                    (1.0, self._initial_trace_term),
+                    *zip(
+                        map(float, self.spectrum.weights),
+                        state_subfunctions[1:],
+                        strict=True,
+                    ),
+                ),
+            )
+        )
         self._previous.assign(self.u)
         self._expected_time = current + self._last_step_size
         for old_mode, new_mode in zip(
@@ -464,6 +479,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
         self._previous.assign(self.u)
         self._initial.assign(self.u)
         self._initial_trace_term.assign(0.0)
+        self._clear_term_values()
         self._state.sub(0).assign(self.u)
         for previous_mode, mode in zip(
             self._previous_modes,
@@ -729,6 +745,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
         self.dt.assign(checkpoint_dt)
         self._lower_limit = checkpoint_lower_limit
         self._initial_trace_term.assign(0.0)
+        self._clear_term_values(current=False)
         self._solve_count = solve_count
         self._failure_count = failure_count
         self._nonlinear_iterations = nonlinear_iterations

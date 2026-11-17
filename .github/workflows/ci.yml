@@ -57,3 +57,17 @@ jobs:
       - name: MPI tests
         if: matrix.suite != 'serial'
         run: make ${{ matrix.suite }}
+
+  notebooks:
+    name: Notebooks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: firedrakeproject/firedrake-vanilla-default:2026.4.0
+    env:
+      PYTHON: python3
+      OMP_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: $PYTHON -m pip install -e '.[test,visual]'
+      - run: make notebooks

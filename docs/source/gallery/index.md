@@ -65,7 +65,8 @@ mesh of 4,090 vertices, with timestep 0.0015625 and final time 2. The
 animation shows every eighth timestep.
 
 A run with a quarter of that timestep changes the final classical field by
-0.015% in the $L^2$ norm. It changes the two Caputo fields by 1.6% and 1.3%.
+0.015% in the $L^2$ norm. It changes the two Caputo fields by 0.11% and
+0.039%.
 
 The left and middle columns show $u$ as a graph and as a heatmap. The colour
 scale is linear near zero and logarithmic above 3% of its limit. The right
@@ -74,7 +75,7 @@ angular frequency $\omega$. Its legend gives the fitted slope of each curve
 for $\omega\le 0.8$: 2.00, 1.58 and 1.82.
 
 At the final time, the largest $|u|$ is 0.046 in the classical row. It is
-0.080 for $\alpha=0.58$ and 0.052 for $\alpha=0.82$. The script runs under MPI
+0.081 for $\alpha=0.58$ and 0.052 for $\alpha=0.82$. The script runs under MPI
 ({doc}`data-and-mpi`).
 
 <figure class="doc-video">
@@ -278,8 +279,9 @@ the relative error in the 2-norm. The second is the ratio of the reconstructed
 peak to the true peak.
 
 The iterative method runs with at most 100 iterations, tolerance `1e-5` and
-regularization `1e-7`. Its optimizer depends on the number of MPI ranks, so
-the middle row changes with the rank count ({doc}`data-and-mpi`).
+regularization `1e-7`. In both figures it stopped at the cap of 100
+iterations. The figures come from runs on one MPI rank. {doc}`data-and-mpi`
+compares the middle row with a run on two ranks.
 
 ```{figure} ../_static/gallery/caputo-wismer-brainweb-imaging-comparison.png
 :alt: BrainWeb vessel source, sensor pressure, two iterative reconstructions, lossless time reversal, and compensated time reversal
