@@ -71,6 +71,8 @@ class CaputoWismerReconstruction:
 
 
 def _sensor_data(model: CaputoWismerModel, values: Any) -> np.ndarray:
+    if not isinstance(model, CaputoWismerModel):
+        raise TypeError("model must be a CaputoWismerModel")
     if model.sensors is None:
         raise ValueError("the model must contain a sensor array")
     data = np.asarray(values, dtype=np.float64)
@@ -145,11 +147,9 @@ class CaputoWismerInverseProblem:
         *,
         regularization: float = 1.0e-6,
     ) -> None:
-        if not isinstance(model, CaputoWismerModel):
-            raise TypeError("model must be a CaputoWismerModel")
+        self.sensor_data = _sensor_data(model, sensor_data)
         self.model = model
         self.space = model.space
-        self.sensor_data = _sensor_data(model, sensor_data)
         self.regularization = _nonnegative_real(regularization, "regularization")
         self._candidate = model._function("initial_pressure_candidate")
         self._time_weights = _trapezoid_time_weights(model)
@@ -426,6 +426,9 @@ def time_reverse_sensor_data(
 
     Raises
     ------
+    TypeError
+        If ``model`` is not a
+        :class:`~yonderdrake.applications.CaputoWismerModel` object.
     ValueError
         If the model has no sensors, or if ``sensor_data`` does not have the
         stated shape or holds a value that is not finite.
@@ -546,6 +549,9 @@ def reconstruct_initial_pressure(
 
     Raises
     ------
+    TypeError
+        If ``model`` is not a
+        :class:`~yonderdrake.applications.CaputoWismerModel` object.
     ValueError
         If ``method`` has a value outside its list, or if the model has no
         sensors.

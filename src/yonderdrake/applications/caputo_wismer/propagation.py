@@ -20,7 +20,8 @@ from yonderdrake.applications.caputo_wismer.sources import (
     CaputoWismerSource,
 )
 from yonderdrake.time.coefficients import recurrence_coefficients
-from yonderdrake.time.representations import BirkSong, SineDiffusive
+from yonderdrake.time.representations import BirkSong, _validate_alpha
+from yonderdrake.time.stepper import _DIFFUSIVE_DISPATCH, _TIME_STEPPER_DISPATCH
 
 AttenuationMode = Literal["dissipative", "none", "reversed"]
 
@@ -61,6 +62,15 @@ def _solver_parameters(parameters: Any, *, parallel: bool) -> dict[str, Any]:
     }
 
 
+# The model needs positive rates: the representations that
+# TimeMemoryStepper passes to the Recurrence formulation.
+_MODEL_REPRESENTATIONS = tuple(
+    kind
+    for kind, dispatch in _TIME_STEPPER_DISPATCH.items()
+    if dispatch is _DIFFUSIVE_DISPATCH and kind is not type(None)
+)
+
+
 def _material_model(
     materials: Sequence[CaputoWismerMaterial],
     attenuation: AttenuationMode,
@@ -81,7 +91,7 @@ def _material_model(
             density=value.density,
             wave_speed=value.wave_speed,
             damping=sign * value.damping,
-            alpha=value.alpha,
+            alpha=_validate_alpha(value.alpha),
         )
         for value in values
     )
@@ -167,7 +177,10 @@ class CaputoWismerModel:
     num_modes : int, default 32
         The number of memory modes of the default representation, at least 1.
     representation : object, optional
-        A representation with positive rates, such as
+        A representation with positive rates: :class:`~yonderdrake.BirkSong`,
+        :class:`~yonderdrake.Cayley`, :class:`~yonderdrake.Jacobi`,
+        :class:`~yonderdrake.Diethelm2008`, :class:`~yonderdrake.Diethelm2022`,
+        :class:`~yonderdrake.YuanAgrawal` or
         :class:`~yonderdrake.SumOfExponentials`. The default is
         :class:`~yonderdrake.BirkSong` with ``num_modes`` memory modes.
     stiffness_theta : float, optional
@@ -203,16 +216,19 @@ class CaputoWismerModel:
     RuntimeError
         If Firedrake is not installed.
     NotImplementedError
-        If ``space`` is not a scalar ``CG`` space, if the mesh is neither 2D
-        nor 3D, or if ``representation`` is a
-        :class:`~yonderdrake.SineDiffusive` object.
+        If ``space`` is not a scalar ``CG`` space, or if the mesh is neither
+        2D nor 3D.
+    NotImplementedError
+        If ``representation`` is a :class:`~yonderdrake.SineDiffusive` object
+        or a direct method, such as :class:`~yonderdrake.LubichCQ`.
     TypeError
-        If ``dt``, ``stiffness_theta`` or ``attenuation_filter_length`` is not
-        a real number, or if ``pml`` is not a
+        If ``dt``, ``stiffness_theta``, ``attenuation_filter_length`` or the
+        ``alpha`` of a material is not a real number, or if ``pml`` is not a
         :class:`~yonderdrake.applications.CaputoWismerPML` object.
     TypeError
         If ``materials``, ``sources`` or ``boundaries`` holds an object of
-        another class.
+        another class, or if ``representation`` is not one of the listed
+        classes.
     ValueError
         If ``dt`` or ``attenuation_filter_length`` is not finite and positive,
         or if ``num_steps``, ``num_modes`` or ``attenuation_filter_order`` is
@@ -369,10 +385,16 @@ class CaputoWismerModel:
         self.representation = (
             BirkSong(num_modes) if representation is None else representation
         )
-        if isinstance(self.representation, SineDiffusive):
-            raise NotImplementedError(
-                "SineDiffusive is available through the time steppers only"
+        kind = type(self.representation)
+        if kind not in _MODEL_REPRESENTATIONS:
+            if kind in _TIME_STEPPER_DISPATCH:
+                raise NotImplementedError(
+                    f"{kind.__name__} is available through the time steppers only"
+                )
+            supported = ", ".join(
+                supported_kind.__name__ for supported_kind in _MODEL_REPRESENTATIONS
             )
+            raise TypeError(f"representation must be one of: {supported}")
         self.materials = tuple(materials)
         self._effective_materials = _material_model(
             self.materials,

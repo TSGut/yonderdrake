@@ -79,6 +79,7 @@ def test_rate_scale_translates_the_spectrum() -> None:
         ((0,), {}, "positive"),
         ((16_385,), {}, "resource ceiling"),
         ((8,), {"rate_scale": 0.0}, "rate_scale"),
+        ((8,), {"rate_scale": "x"}, "rate_scale must be a real scalar"),
     ],
 )
 def test_configuration_validation(arguments, keywords, error: str) -> None:

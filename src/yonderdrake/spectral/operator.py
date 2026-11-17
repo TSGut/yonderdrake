@@ -74,7 +74,8 @@ def SpectralFractionalLaplacian(
     Raises
     ------
     TypeError
-        If ``s`` is not a real number, or if ``u`` has no function space.
+        If ``s`` or ``sinc_truncation_target`` is not a real number, or if
+        ``u`` has no function space.
     TypeError
         If ``bcs`` holds an object that is not a
         :class:`firedrake.bcs.DirichletBC`, or if a solver-parameter argument
@@ -115,7 +116,15 @@ def SpectralFractionalLaplacian(
         raise TypeError("s must be a real scalar") from error
     if not isfinite(order) or not 0.0 < order < 1.0:
         raise ValueError("s must satisfy 0 < s < 1")
-    quadrature = positive_power_sinc(order, sinc_truncation_target)
+    try:
+        truncation_target = float(sinc_truncation_target)
+    except (TypeError, ValueError) as error:
+        raise TypeError("sinc_truncation_target must be a real scalar") from error
+    if not isfinite(truncation_target) or not 0.0 < truncation_target < 1.0:
+        raise ValueError(
+            "sinc_truncation_target must satisfy 0 < sinc_truncation_target < 1"
+        )
+    quadrature = positive_power_sinc(order, truncation_target)
     if shift_cache not in {"all", "stream"}:
         raise ValueError("shift_cache must be 'all' or 'stream'")
     try:

@@ -13,10 +13,17 @@ fd = pytest.importorskip("firedrake")
 
 from yonderdrake import (  # noqa: E402
     AlikhanovL21Sigma,
+    BirkSong,
+    Cayley,
+    Diethelm2008,
+    Diethelm2022,
+    FastObliviousCQ,
     FullHistory,
+    Jacobi,
     LubichCQ,
     SineDiffusive,
     SumOfExponentials,
+    YuanAgrawal,
 )
 from yonderdrake.applications import (  # noqa: E402
     CaputoWismerArraySource,
@@ -121,6 +128,13 @@ def test_sensor_array_validates_sampling_and_adjoint_buffers() -> None:
     covector_out = fd.Cofunction(space.dual())
     assert sensors.adjoint_field((1.0, -1.0), out=field_out) is field_out
     assert sensors.adjoint_covector((1.0, -1.0), out=covector_out) is covector_out
+    # Without ``out``, each call returns a field of its own.
+    first = sensors.adjoint_field((1.0, -1.0))
+    values = first.dat.data_ro.copy()
+    second = sensors.adjoint_field((0.5, 2.0))
+    assert second is not first
+    assert np.linalg.norm(second.dat.data_ro - values) > 0.0
+    np.testing.assert_array_equal(first.dat.data_ro, values)
 
 
 def test_caputo_wismer_stepper_advances_conservative_density_model() -> None:
@@ -282,6 +296,50 @@ def test_caputo_wismer_rejects_sine_diffusive_representation() -> None:
             materials=material,
             representation=AlikhanovL21Sigma(),
         )
+
+
+@pytest.mark.parametrize(
+    "representation",
+    [
+        pytest.param(FullHistory(), id="full-history"),
+        pytest.param(LubichCQ(), id="lubich-cq"),
+        pytest.param(FastObliviousCQ(), id="fast-cq"),
+        pytest.param(AlikhanovL21Sigma(), id="alikhanov"),
+    ],
+)
+def test_caputo_wismer_model_rejects_direct_methods(representation) -> None:
+    mesh = fd.UnitSquareMesh(1, 1)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    with pytest.raises(NotImplementedError, match="time steppers only") as raised:
+        CaputoWismerModel(
+            space,
+            materials=(_material(),),
+            dt=0.05,
+            num_steps=2,
+            representation=representation,
+        )
+    assert str(raised.value).startswith(type(representation).__name__)
+
+
+def test_caputo_wismer_model_names_the_representations_it_accepts() -> None:
+    mesh = fd.UnitSquareMesh(1, 1)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    base = {"materials": (_material(),), "dt": 0.05, "num_steps": 2}
+    accepted = (
+        BirkSong(4),
+        Cayley(4, power=3.0),
+        Jacobi(4, sigma=2.0, rho=3.0),
+        Diethelm2008(4),
+        Diethelm2022(4),
+        YuanAgrawal(4),
+        SumOfExponentials(target_error=0.1, t_final=0.1, min_step=0.05),
+    )
+    with pytest.raises(TypeError, match="representation must be one of") as raised:
+        CaputoWismerModel(space, **base, representation=object())
+    for representation in accepted:
+        assert type(representation).__name__ in str(raised.value)
+        model = CaputoWismerModel(space, **base, representation=representation)
+        assert model.representation is representation
 
 
 def test_caputo_wismer_accepts_distinct_sum_of_exponential_mode_counts() -> None:
@@ -976,6 +1034,45 @@ def test_caputo_wismer_stepper_reset_and_restart_reproduce_a_run(
     assert fd.norm(field - final) < 1.0e-12
 
 
+@pytest.mark.parametrize(
+    "representation",
+    [
+        pytest.param(None, id="birk-song"),
+        pytest.param(FullHistory(), id="full-history"),
+        pytest.param(LubichCQ(), id="lubich-cq"),
+        pytest.param(
+            FastObliviousCQ(num_levels=4, nodes_per_level=4, direct_steps=6),
+            id="fast-cq",
+        ),
+    ],
+)
+def test_caputo_wismer_stepper_requires_a_uniform_time_step(representation) -> None:
+    space, initial, _ = _standing_wave_problem(2)
+    field = fd.Function(space).assign(initial)
+    stepper = CaputoWismerStepper(
+        field,
+        fd.Constant(0.0),
+        fd.Constant(0.05),
+        materials=(_material(),),
+        representation=representation,
+        num_modes=2,
+    )
+    # ``older`` holds the start value for the step size of the construction.
+    stepper.dt.assign(0.025)
+    with pytest.raises(ValueError, match="requires a uniform time step"):
+        stepper.advance()
+    stepper.dt.assign(0.05)
+    _advance_stepper(stepper, 2)
+    advanced = field.dat.data_ro.copy()
+    stepper.dt.assign(0.025)
+    with pytest.raises(ValueError, match="requires a uniform time step"):
+        stepper.advance()
+    np.testing.assert_array_equal(field.dat.data_ro, advanced)
+    # reset() computes ``older`` again, so it accepts the new step size.
+    stepper.reset(initial, t0=0.0)
+    _advance_stepper(stepper, 2)
+
+
 def test_caputo_wismer_stepper_shares_the_memory_of_equal_orders() -> None:
     # Two orders of the same value give two markers when one of them is a
     # Constant. Both materials must still see one pair of stored derivatives,
@@ -1315,6 +1412,9 @@ def test_inverse_problem_validates_data_and_solver_controls() -> None:
     data = np.zeros((3, 1))
     with pytest.raises(TypeError, match="CaputoWismerModel"):
         CaputoWismerInverseProblem(object(), data)
+    for entry_point in (reconstruct_initial_pressure, time_reverse_sensor_data):
+        with pytest.raises(TypeError, match="model must be a CaputoWismerModel"):
+            entry_point(object(), data)
     no_sensors = CaputoWismerModel(
         space,
         materials=(_material(),),
@@ -1540,6 +1640,8 @@ def test_model_validation() -> None:
         ({"stiffness_theta": object()}, "real scalar"),
         ({"materials": ()}, "at least one"),
         ({"materials": (object(),)}, "CaputoWismerMaterial"),
+        ({"materials": (_material(alpha="half"),)}, "alpha must be a real scalar"),
+        ({"materials": (_material(alpha=1.5),)}, "0 < alpha < 1"),
         ({"attenuation": "invalid"}, "attenuation"),
         ({"attenuation_filter_length": 0.0}, "positive"),
         ({"attenuation_filter_length": 0.1}, "only used"),

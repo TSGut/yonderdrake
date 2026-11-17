@@ -5,7 +5,8 @@
 its name, so the script names the mesh when it builds it:
 `UnitIntervalMesh(4, name="restart_mesh")`.
 
-Save after a completed step:
+Save after a completed step, when `t` holds the new time. Between
+`advance()` and `t.assign(t + dt)`, the save methods raise `RuntimeError`:
 
 ```{literalinclude} ../../../demos/fractional_time/checkpoint_restart.py
 :language: python

@@ -21,6 +21,7 @@ from yonderdrake.time.coefficients import gauss_jacobi
 from yonderdrake.time.representations.core import (
     DiffusiveSpectrum,
     OscillatorSpectrum,
+    _positive_finite,
     _validate_alpha,
     _validate_mode_count,
 )
@@ -31,19 +32,8 @@ _YUAN_RECOMMENDED_MAX_MODES = 2_048  # Accuracy-saturation advisory.
 _YUAN_RESOURCE_MAX_MODES = 16_384  # Resource guard for O(n²)-work rules.
 _DIETHELM_2022_RECOMMENDED_MAX_MODES = 16_385  # Accuracy-saturation advisory.
 _DIETHELM_2022_RESOURCE_MAX_MODES = 65_536  # Resource guard for field storage.
-_SOE_RESOURCE_MAX_NUM_MODES = 65_536  # Resource guard for derived field storage.
 _MIN_LOG_RATE = log(float(np.nextafter(0.0, 1.0)))
 _MAX_LOG_RATE = log(float(np.finfo(np.float64).max))
-
-
-def _positive_finite(value: Any, name: str) -> float:
-    try:
-        result = float(value)
-    except (TypeError, ValueError) as error:
-        raise TypeError(f"{name} must be a real scalar") from error
-    if not np.isfinite(result) or result <= 0.0:
-        raise ValueError(f"{name} must be finite and positive")
-    return result
 
 
 class SineDiffusive:
@@ -302,16 +292,21 @@ class SumOfExponentials:
                 "this time interval"
             )
 
+        try:
+            power_scale = time_ratio ** (-beta)
+            caputo_scale = time_ratio ** (-order) / gamma(1.0 - order)
+        except (OverflowError, ZeroDivisionError) as error:
+            raise ValueError(
+                "the requested interval requires nonfinite exponential rates"
+            ) from error
         num_dyadic_intervals = 0
         truncation_rate = 1.0
         while True:
-            power_tail = time_ratio ** (-beta) * float(
+            power_tail = power_scale * float(
                 gammaincc(beta, time_ratio * truncation_rate)
             )
-            caputo_tail = (
-                time_ratio ** (-order)
-                * float(gammaincc(order, time_ratio * truncation_rate))
-                / gamma(1.0 - order)
+            caputo_tail = caputo_scale * float(
+                gammaincc(order, time_ratio * truncation_rate)
             )
             if (
                 power_tail <= dimensionless_power_target / 8.0
@@ -369,10 +364,6 @@ class SumOfExponentials:
                 * dimensionless_power_weights
                 / (dimensionless_rates * gamma(1.0 - order))
             )
-            if dimensionless_rates.size > _SOE_RESOURCE_MAX_NUM_MODES:
-                raise ValueError(
-                    "the requested interval and error require too many modes"
-                )
             power_error, caputo_error = self._sample_errors(
                 order,
                 sample_times,

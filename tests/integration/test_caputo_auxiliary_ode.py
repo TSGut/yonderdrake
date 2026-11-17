@@ -192,11 +192,12 @@ def test_checkpoint_restart_matches_uninterrupted(scheme: str) -> None:
 
 @pytest.mark.verification
 def test_auxiliary_checkpoint_rejects_incompatible_spectrum() -> None:
-    _, _, _, source = make_relaxation_stepper(
+    _, source_t, source_dt, source = make_relaxation_stepper(
         BirkSong(5),
         AuxiliaryODE(),
     )
     source.advance()
+    source_t.assign(source_t + source_dt)
     checkpoint = copy.deepcopy(source.checkpoint_state())
     target_u, _, _, target = make_relaxation_stepper(
         Diethelm2008(5),

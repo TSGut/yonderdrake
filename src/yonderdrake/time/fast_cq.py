@@ -804,9 +804,12 @@ class FastObliviousCQStepper(FullHistoryStepper):
             representation or the formulation of the state differ from the stepper.
         ValueError
             If a stored array does not have the local size of its field, or if a
-            stored memory value is not finite.
+            stored value is not finite.
         ValueError
-            If the step counts of the stored memory and of the counters differ.
+            If the stored timestep is not positive.
+        ValueError
+            If the step counts or the step sizes of the stored memory and of the
+            counters differ.
         """
         self._require_assignable_time("t", "dt")
         representations = validate_stepper_metadata(
@@ -837,10 +840,16 @@ class FastObliviousCQStepper(FullHistoryStepper):
             # checkpoint taken before it stores no histories.
             step_size = None if stored_step_size is None else float(stored_step_size)
             history_states = list(state["histories"])
-        except (KeyError, TypeError, ValueError) as error:
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
             raise ValueError("fast-CQ checkpoint metadata is invalid") from error
         if step_size is None and (accepted_steps != 0 or history_states):
             raise ValueError("fast-CQ checkpoint metadata is invalid")
+        if not isfinite(current):
+            raise ValueError("checkpoint time must be finite")
+        if not isfinite(checkpoint_dt) or checkpoint_dt <= 0.0:
+            raise ValueError("checkpoint dt must be finite and positive")
+        if step_size is not None and (not isfinite(step_size) or step_size <= 0.0):
+            raise ValueError("checkpoint uniform step size must be finite and positive")
         physical = np.asarray(state.get("u"), dtype=np.float64)
         initial = np.asarray(state.get("initial"), dtype=np.float64)
         previous = np.asarray(state.get("previous"), dtype=np.float64)
@@ -849,6 +858,10 @@ class FastObliviousCQStepper(FullHistoryStepper):
             for values in (physical, initial, previous)
         ):
             raise ValueError("fast-CQ checkpoint field has the wrong local shape")
+        if not all(
+            np.all(np.isfinite(values)) for values in (physical, initial, previous)
+        ):
+            raise ValueError("checkpoint fields must contain finite values")
         histories: tuple[_FastCQHistory, ...] = ()
         if step_size is not None:
             if len(history_states) != len(self.alphas):
@@ -876,7 +889,10 @@ class FastObliviousCQStepper(FullHistoryStepper):
             failure_count = int(stats["failures"])
             nonlinear_iterations = int(stats["nonlinear_iterations"])
             linear_iterations = int(stats["linear_iterations"])
-        except (KeyError, TypeError, ValueError) as error:
+            last_step_size = stats.get("last_step_size")
+            if last_step_size is not None:
+                last_step_size = float(last_step_size)
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
             raise ValueError(
                 "fast-CQ checkpoint solver statistics are invalid"
             ) from error
@@ -891,6 +907,14 @@ class FastObliviousCQStepper(FullHistoryStepper):
             < 0
         ):
             raise ValueError("fast-CQ checkpoint solver statistics are invalid")
+        # The contour fields hold sums that depend on the step size, so the
+        # stored step size must be the one that the stepper last used.
+        if (
+            step_size is not None
+            and last_step_size is not None
+            and not self._same_time(last_step_size, step_size)
+        ):
+            raise ValueError("fast-CQ checkpoint step size does not match")
         self.u.dat.data[:] = physical
         self._initial.dat.data[:] = initial
         self._previous.dat.data[:] = previous

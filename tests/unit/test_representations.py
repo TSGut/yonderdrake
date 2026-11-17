@@ -175,6 +175,14 @@ def test_jacobi_validates_map_parameters(name: str, value: float) -> None:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("name", ["sigma", "rho"])
+def test_jacobi_rejects_non_real_map_parameters(name: str) -> None:
+    parameters = {"sigma": 2.0, "rho": 3.0, name: "x"}
+    with pytest.raises(TypeError, match=rf"{name} must be a real scalar"):
+        Jacobi(8, **parameters)
+
+
+@pytest.mark.unit
 def test_jacobi_checkpoint_metadata_round_trips() -> None:
     representation = Jacobi(12, sigma=6.0, rho=2.25, rate_scale=3.0)
     metadata = representation.describe(0.4)
@@ -240,6 +248,8 @@ def test_cayley_rejects_ambiguous_or_incomplete_configuration() -> None:
         Cayley(16, t_final=1.0e-3, min_step=1.0)
     with pytest.raises(ValueError, match="finite and positive"):
         Cayley(16, power=-1.0)
+    with pytest.raises(TypeError, match="power must be a real scalar"):
+        Cayley(16, power="x")
     with pytest.raises(ValueError, match="degenerate"):
         Cayley(16, power=1.0)
 
@@ -287,6 +297,8 @@ def test_representation_validation(representation_type) -> None:
         representation_type(16_385)
     with pytest.raises(ValueError, match="positive"):
         representation_type(4, rate_scale=0.0)
+    with pytest.raises(TypeError, match="rate_scale must be a real scalar"):
+        representation_type(4, rate_scale="x")
     with pytest.raises(TypeError, match="unexpected keyword argument"):
         representation_type(4, mystery_parameter=1.0)
     representation = representation_type(4)

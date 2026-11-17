@@ -117,8 +117,9 @@ coefficient and the memory modes carry the older history.
 `spectrum(alpha).metadata` reports the achieved `num_modes`, which differs
 between fractional orders. A step below `min_step` or an advance past
 `t_final` raises an error. Rebuild the representation with a new `min_step`
-before you lower the timestep. Construction raises an error if the request
-needs more than 65,536 memory modes.
+before you lower the timestep. `spectrum(alpha)` raises `ValueError` if the
+construction does not reach `target_error`, or if the ratio of `min_step` to
+`t_final` is too small for finite rates.
 
 (mode-count-limits)=
 ## Mode-count limits

@@ -157,6 +157,24 @@ def test_spectral_validation_is_immediate() -> None:
         SpectralFractionalLaplacian(object(), object(), bcs=object())
     with pytest.raises(ValueError, match="0 < s < 1"):
         SpectralFractionalLaplacian(object(), 1.0, bcs=object())
+    for target in ("x", None):
+        with pytest.raises(
+            TypeError,
+            match="sinc_truncation_target must be a real scalar",
+        ):
+            SpectralFractionalLaplacian(
+                object(),
+                0.5,
+                bcs=object(),
+                sinc_truncation_target=target,
+            )
+    with pytest.raises(ValueError, match="0 < sinc_truncation_target < 1"):
+        SpectralFractionalLaplacian(
+            object(),
+            0.5,
+            bcs=object(),
+            sinc_truncation_target=2.0,
+        )
     with pytest.raises(ValueError, match="shift_cache"):
         SpectralFractionalLaplacian(
             object(),

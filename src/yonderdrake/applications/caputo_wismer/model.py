@@ -148,7 +148,8 @@ class CaputoWismerMaterial:
     -----
     The class checks no value. :class:`~yonderdrake.applications.CaputoWismerModel`
     and :class:`~yonderdrake.applications.CaputoWismerStepper` raise
-    ``ValueError`` for an ``alpha`` outside the open interval :math:`(0, 1)`.
+    ``TypeError`` for an ``alpha`` that is not a real number and ``ValueError``
+    for an ``alpha`` outside the open interval :math:`(0, 1)`.
     """
 
     indicator: Any
@@ -295,7 +296,6 @@ class SensorArray:
             row_values[index] = row_buffer.dat.data_ro
         self._kernel_values = kernel_values
         self._row_values = row_values
-        self._adjoint_buffer = fd.Function(space, name="sensor_adjoint")
 
     @classmethod
     def ring(
@@ -454,8 +454,7 @@ class SensorArray:
         Returns
         -------
         firedrake.Function
-            ``out`` when given. Otherwise a field that the sensor array owns: the
-            next call without ``out`` overwrites it.
+            ``out`` when given, and a new field otherwise.
 
         Raises
         ------
@@ -468,7 +467,9 @@ class SensorArray:
             raise ValueError(f"values must have shape ({self.num_sensors},)")
         if not np.all(np.isfinite(coefficients)):
             raise ValueError("sensor values must be finite")
-        result = self._adjoint_buffer if out is None else out
+        result = (
+            self._fd.Function(self.space, name="sensor_adjoint") if out is None else out
+        )
         if result.function_space() != self.space:
             raise ValueError("out must belong to the sensor function space")
         result.dat.data[:] = coefficients @ self._kernel_values

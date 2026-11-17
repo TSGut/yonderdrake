@@ -244,3 +244,17 @@ def test_sum_of_exponentials_interval_guards_and_checkpoint_metadata() -> None:
 def test_sum_of_exponentials_validates_its_interval(arguments, error: str) -> None:
     with pytest.raises(ValueError, match=error):
         SumOfExponentials(**arguments)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("min_step", [1.0e-20, 1.0e-300])
+def test_sum_of_exponentials_rejects_an_interval_without_finite_rates(
+    min_step: float,
+) -> None:
+    representation = SumOfExponentials(
+        target_error=1.0e-6,
+        t_final=1.0,
+        min_step=min_step,
+    )
+    with pytest.raises(ValueError, match="nonfinite exponential rates"):
+        representation.spectrum(0.5)

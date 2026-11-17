@@ -102,9 +102,11 @@ class _ModalStepper(StepperLifecycle):
 
         end_time_form = evaluate_form_at_end_time(F, t, dt)
         markers = find_time_memory_markers(end_time_form)
+        formulation_name = type(formulation).__name__
         if not markers:
             raise ValueError(
-                "the recurrence stepper requires at least one time-memory marker"
+                f"the {formulation_name.lower()} stepper requires at least one "
+                "time-memory marker"
             )
         if any(marker.field is not u for marker in markers):
             raise ValueError(
@@ -113,7 +115,7 @@ class _ModalStepper(StepperLifecycle):
         element = u.function_space().ufl_element()
         if element.family() not in _CONTINUOUS_LAGRANGE:
             raise NotImplementedError(
-                "Recurrence stepping supports continuous Lagrange spaces only"
+                f"{formulation_name} stepping supports continuous Lagrange spaces only"
             )
 
         self._fd = fd
@@ -549,6 +551,8 @@ class _ModalStepper(StepperLifecycle):
         ValueError
             If ``t`` is not finite, or if ``dt`` is not finite and positive.
         ValueError
+            If ``t + dt`` is not a finite number above ``t``.
+        ValueError
             With :class:`~yonderdrake.SumOfExponentials`, if ``dt`` is below
             ``min_step`` or the step ends after ``t_final``.
 
@@ -571,6 +575,9 @@ class _ModalStepper(StepperLifecycle):
             )
         current = self._require_expected_time(self._expected_time)
         step_size = self._read_step_size()
+        target = current + step_size
+        if not isfinite(target) or target <= current:
+            raise ValueError("t + dt must be finite and greater than t")
         coefficients_by_term = self._prepare_step(step_size)
         if self._rebuild_solver:
             self._build_solver()
@@ -701,7 +708,7 @@ class _ModalStepper(StepperLifecycle):
             self._penultimate.assign(self._previous)
         self._previous.assign(self.u)
         self._last_step_size = step_size
-        self._expected_time = current + step_size
+        self._expected_time = target
 
         self._solve_count += 1
         self._nonlinear_iterations += self._solver.snes.getIterationNumber()
@@ -856,6 +863,7 @@ class _ModalStepper(StepperLifecycle):
         self._reset_solver_counters()
 
     def _checkpoint_metadata(self) -> dict[str, Any]:
+        current = self._require_expected_time(self._expected_time)
         oscillator = isinstance(self.formulation, Oscillator)
         payload = stepper_metadata(
             kind="oscillator" if oscillator else "recurrence",
@@ -877,7 +885,7 @@ class _ModalStepper(StepperLifecycle):
         payload.update(
             {
                 "lower_limit": self._lower_limit,
-                "time": float(self.t),
+                "time": current,
                 "dt": float(self.dt),
                 "stats": self.solver_stats(),
             }
@@ -897,10 +905,11 @@ class _ModalStepper(StepperLifecycle):
         dict
             A new dictionary of numbers, strings, lists and tuples.
 
-        Notes
-        -----
-        The method stores the current value of ``t`` as the time of the state. Call
-        it after ``t`` holds the end of the last accepted step.
+        Raises
+        ------
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. Assign
+            ``t + dt`` to ``t`` after ``advance()`` before the call.
         """
         payload = self._checkpoint_metadata()
         payload.update(
@@ -966,11 +975,9 @@ class _ModalStepper(StepperLifecycle):
         ValueError
             If ``name`` is not a valid name, or if the file already holds a state
             with this name.
-
-        Notes
-        -----
-        The method stores the current value of ``t`` as the time of the state. Call
-        it after ``t`` holds the end of the last accepted step.
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. Assign
+            ``t + dt`` to ``t`` after ``advance()`` before the call.
         """
         save_checkpoint_file(
             checkpoint,

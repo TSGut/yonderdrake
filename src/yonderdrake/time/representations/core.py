@@ -785,7 +785,10 @@ class _SingleExponential:
 
 
 def _positive_finite(value: Any, name: str) -> float:
-    number = float(value)
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as error:
+        raise TypeError(f"{name} must be a real scalar") from error
     if not isfinite(number) or number <= 0.0:
         raise ValueError(f"{name} must be finite and positive")
     return number
@@ -861,11 +864,8 @@ class _JacobiRepresentation:
             representation=self._name,
             reason="float64 quadrature accuracy usually saturates first",
         )
-        rate_scale = float(rate_scale)
-        if not np.isfinite(rate_scale) or rate_scale <= 0.0:
-            raise ValueError("rate_scale must be finite and positive")
         self.num_modes = num_modes
-        self._rate_scale = rate_scale
+        self._rate_scale = _positive_finite(rate_scale, "rate_scale")
 
     def _jacobi_exponents(self, alpha: float) -> tuple[float, float]:
         raise NotImplementedError
@@ -998,7 +998,8 @@ class Cayley(_JacobiRepresentation):
     Raises
     ------
     TypeError
-        If ``num_modes`` is not an integer.
+        If ``num_modes`` is not an integer, or if ``rate_scale``, ``power``,
+        ``t_final`` or ``min_step`` is not a real number.
     ValueError
         If ``num_modes`` is below 1 or above 16,384, or if
         ``rate_scale`` is not finite and positive.
@@ -1145,7 +1146,8 @@ class Jacobi(_JacobiRepresentation):
     Raises
     ------
     TypeError
-        If ``num_modes`` is not an integer.
+        If ``num_modes`` is not an integer, or if ``rate_scale``, ``sigma`` or
+        ``rho`` is not a real number.
     ValueError
         If ``num_modes`` is below 1 or above 16,384, or if ``rate_scale``,
         ``sigma`` or ``rho`` is not finite and positive.
@@ -1301,7 +1303,8 @@ class Diethelm2008(_JacobiRepresentation):
     Raises
     ------
     TypeError
-        If ``num_modes`` is not an integer.
+        If ``num_modes`` is not an integer, or if ``rate_scale`` is not a real
+        number.
     ValueError
         If ``num_modes`` is below 1 or above 16,384, or if
         ``rate_scale`` is not finite and positive.
@@ -1358,7 +1361,8 @@ class BirkSong(_JacobiRepresentation):
     Raises
     ------
     TypeError
-        If ``num_modes`` is not an integer.
+        If ``num_modes`` is not an integer, or if ``rate_scale`` is not a real
+        number.
     ValueError
         If ``num_modes`` is below 1 or above 16,384, or if
         ``rate_scale`` is not finite and positive.

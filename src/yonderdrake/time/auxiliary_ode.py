@@ -306,6 +306,8 @@ class AuxiliaryODEStepper(StepperLifecycle):
         ValueError
             If ``t`` is not finite, or if ``dt`` is not finite and positive.
         ValueError
+            If ``t + dt`` is not a finite number above ``t``.
+        ValueError
             With :class:`~yonderdrake.SumOfExponentials`, if ``dt`` is below
             ``min_step`` or the step ends after ``t_final``.
 
@@ -326,7 +328,11 @@ class AuxiliaryODEStepper(StepperLifecycle):
                 "unsupported; rebuild the stepper"
             )
         current = self._require_expected_time(self._expected_time)
-        self._last_step_size = self._read_step_size()
+        step_size = self._read_step_size()
+        target = current + step_size
+        if not isfinite(target) or target <= current:
+            raise ValueError("t + dt must be finite and greater than t")
+        self._last_step_size = step_size
         validate_recurrence_interval(
             self.spectrum,
             self._last_step_size,
@@ -376,7 +382,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
             )
         )
         self._previous.assign(self.u)
-        self._expected_time = current + self._last_step_size
+        self._expected_time = target
         for old_mode, new_mode in zip(
             self._previous_modes,
             state_subfunctions[1:],
@@ -496,6 +502,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
         self._reset_solver_counters()
 
     def _checkpoint_metadata(self) -> dict[str, Any]:
+        current = self._require_expected_time(self._expected_time)
         payload = stepper_metadata(
             kind="auxiliary_ode",
             operator_kinds=(self._operator_kind,),
@@ -509,7 +516,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
         payload.update(
             {
                 "lower_limit": self._lower_limit,
-                "time": float(self.t),
+                "time": current,
                 "dt": float(self.dt),
                 "stats": self.solver_stats(),
             }
@@ -529,10 +536,11 @@ class AuxiliaryODEStepper(StepperLifecycle):
         dict
             A new dictionary of numbers, strings, lists and tuples.
 
-        Notes
-        -----
-        The method stores the current value of ``t`` as the time of the state. Call
-        it after ``t`` holds the end of the last accepted step.
+        Raises
+        ------
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. Assign
+            ``t + dt`` to ``t`` after ``advance()`` before the call.
         """
         state = self._checkpoint_metadata()
         state.update(
@@ -579,11 +587,9 @@ class AuxiliaryODEStepper(StepperLifecycle):
         ValueError
             If ``name`` is not a valid name, or if the file already holds a state
             with this name.
-
-        Notes
-        -----
-        The method stores the current value of ``t`` as the time of the state. Call
-        it after ``t`` holds the end of the last accepted step.
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. Assign
+            ``t + dt`` to ``t`` after ``advance()`` before the call.
         """
         save_checkpoint_file(
             checkpoint,

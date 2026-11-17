@@ -580,7 +580,13 @@ def test_fast_cq_restore_rejects_corrupt_state_before_mutation() -> None:
         [
             (("formulation", "kind"), "direct-history", "formulation"),
             (("uniform_step_size",), "bad", "metadata is invalid"),
+            (("uniform_step_size",), 0.0, "uniform step size"),
+            (("uniform_step_size",), 0.2, "step size does not match"),
+            (("time",), float("nan"), "time must be finite"),
+            (("dt",), float("nan"), "dt must be finite and positive"),
+            (("dt",), -0.1, "dt must be finite and positive"),
             (("u",), [], "wrong local shape"),
+            (("u", 0), float("nan"), "finite values"),
             (("histories",), [], "term count"),
             (("histories", 0, "accepted_steps"), 7, "step count"),
             (("stats", "solves"), "bad", "solver statistics"),

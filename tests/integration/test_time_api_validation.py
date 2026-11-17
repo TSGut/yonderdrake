@@ -124,7 +124,7 @@ def test_time_stepping_requires_continuous_lagrange(
     options = {}
     if formulation is not None:
         options["formulation"] = formulation
-    with pytest.raises(NotImplementedError, match="continuous Lagrange"):
+    with pytest.raises(NotImplementedError, match="continuous Lagrange") as raised:
         TimeMemoryStepper(
             residual,
             representation,
@@ -133,6 +133,9 @@ def test_time_stepping_requires_continuous_lagrange(
             u,
             **options,
         )
+    # The message names the formulation that the stepper selected.
+    selected = representation if formulation is None else formulation
+    assert str(raised.value).startswith(type(selected).__name__)
 
 
 @pytest.mark.verification
@@ -442,6 +445,35 @@ def test_full_history_validates_time(time_value: float, error: str) -> None:
 
 
 @pytest.mark.verification
+@pytest.mark.parametrize(
+    "representation,formulation",
+    TIME_VARIANTS
+    + [
+        pytest.param(LubichCQ(), None, id="lubich-cq"),
+        pytest.param(AlikhanovL21Sigma(), None, id="alikhanov"),
+        pytest.param(FastObliviousCQ(), None, id="fast-cq"),
+    ],
+)
+def test_step_that_does_not_move_the_time_is_rejected(
+    representation,
+    formulation,
+) -> None:
+    """At ``t = 1e20`` a step of ``1e-3`` is lost in rounding."""
+    _, _, _, stepper = make_stepper(
+        fd.UnitIntervalMesh(1),
+        representation,
+        formulation,
+        time_value=1.0e20,
+        dt_value=1.0e-3,
+    )
+    with pytest.raises(
+        ValueError,
+        match=r"t \+ dt must be finite and greater than t",
+    ):
+        stepper.advance()
+
+
+@pytest.mark.verification
 @pytest.mark.parametrize("formulation", [Recurrence(), AuxiliaryODE()])
 def test_riemann_liouville_time_must_exceed_lower_limit(formulation) -> None:
     mesh = fd.UnitIntervalMesh(1)
@@ -511,6 +543,9 @@ def test_stale_time_is_rejected_after_a_successful_step(
     stepper.advance()
     with pytest.raises(RuntimeError, match="t must be advanced"):
         stepper.advance()
+    # A checkpoint taken now would store the old t with the new u.
+    with pytest.raises(RuntimeError, match="t must be advanced"):
+        stepper.checkpoint_state()
     time.assign(time + dt)
     stepper.advance()
     # reset() and a checkpoint round trip both resynchronise the clock.

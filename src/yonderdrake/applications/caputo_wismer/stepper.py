@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from math import isfinite
+from math import isclose, isfinite
 from typing import Any
 
 from yonderdrake.applications.caputo_wismer.model import CaputoWismerMaterial
@@ -116,8 +116,11 @@ class CaputoWismerStepper:
     The stepper centres the update at ``t``, the time of ``previous``. The
     fractional term has the weights :math:`1/4`, :math:`1/2` and :math:`1/4`
     on the discrete derivative at ``t + dt``, ``t`` and ``t - dt``. The two
-    stored derivatives start at zero. The update uses the second difference
-    of a uniform time grid, so keep ``dt`` constant.
+    stored derivatives start at zero.
+
+    The update uses the second difference of a uniform time grid.
+    :meth:`advance` raises :class:`ValueError` when ``dt`` changes between
+    steps, or between the start and the first step.
 
     The update is second order in time with and without damping, for the
     default representation and for ``LubichCQ(order="bdf2")``. Without
@@ -431,6 +434,8 @@ class CaputoWismerStepper:
                 "ksp_rtol": 1.0e-12,
             },
         )
+        # ``older`` fixes the step size of the three-level update.
+        self._start_step_size = float(self.dt)
         self.older.assign(self.u)
         self.older -= self.dt * velocity
         self.older += 0.5 * self.dt**2 * acceleration
@@ -453,6 +458,10 @@ class CaputoWismerStepper:
         ------
         RuntimeError
             If ``t`` did not move after the last accepted step.
+        ValueError
+            If ``dt`` differs from the timestep of the last step. Before the
+            first step, if ``dt`` differs from its value at construction or at
+            the last :meth:`reset`.
 
         Notes
         -----
@@ -460,6 +469,12 @@ class CaputoWismerStepper:
         under its conditions (:ref:`stepper-objects`). After a failed solve,
         ``previous``, ``older`` and the stored derivatives keep their values.
         """
+        # A restored checkpoint carries the step size of its own run, so the
+        # fractional stepper holds the reference after the first step.
+        last_step_size = self._stepper.solver_stats()["last_step_size"]
+        expected = self._start_step_size if last_step_size is None else last_step_size
+        if not isclose(float(self.dt), expected, rel_tol=1.0e-13, abs_tol=1.0e-14):
+            raise ValueError("CaputoWismerStepper requires a uniform time step")
         self._stepper.advance()
         self.older.assign(self.previous)
         self.previous.assign(self.u)
