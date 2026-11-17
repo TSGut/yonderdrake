@@ -1,32 +1,43 @@
 # Checkpoint and restart
 
-Use Firedrake's collective checkpoint file after a successful step. The mesh
-is stored under its name, so give it one when you build it:
+`demos/fractional_time/checkpoint_restart.py` saves a stepper to a Firedrake
+`CheckpointFile`, reloads it, and continues. Firedrake stores the mesh under
+its name, so the script names the mesh when it builds it:
+`UnitIntervalMesh(4, name="restart_mesh")`.
 
-```python
-mesh = fd.UnitSquareMesh(32, 32, name="mesh")
-# Build V, u, F, and stepper on mesh.
-stepper.advance()
-t.assign(t + dt)
-with fd.CheckpointFile("restart.h5", "w", comm=mesh.comm) as checkpoint:
-    stepper.save_checkpoint(checkpoint)
+Save after a completed step:
+
+```{literalinclude} ../../../demos/fractional_time/checkpoint_restart.py
+:language: python
+:start-after: "[docs-begin save]"
+:end-before: "[docs-end save]"
+:dedent: 4
 ```
 
-On restart, load the mesh, reconstruct the same form and stepper, then restore:
+To restart, load the mesh, build the same residual and stepper on it, and
+restore the state:
 
-```python
-with fd.CheckpointFile("restart.h5", "r", comm=fd.COMM_WORLD) as checkpoint:
-    mesh = checkpoint.load_mesh("mesh")
-    # Reconstruct V, u, F, and stepper on mesh.
-    stepper.load_checkpoint(checkpoint)
+```{literalinclude} ../../../demos/fractional_time/checkpoint_restart.py
+:language: python
+:start-after: "[docs-begin restore]"
+:end-before: "[docs-end restore]"
+:dedent: 4
 ```
 
-All ranks must call both methods with the mesh communicator. The file stores
-the physical field, memory, `t`, `dt`, and the configuration required to
-continue. An incompatible or incomplete checkpoint raises an error without
-changing the current stepper state.
+The following rules apply:
 
-Use a distinct `name` for each state in one file.
+- Call both methods on all MPI ranks, with a file opened on the mesh
+  communicator.
+- The file stores the physical field, the memory, `t`, `dt`, and the stepper
+  configuration.
+- `load_checkpoint` raises an error for an incompatible or incomplete
+  checkpoint and leaves the stepper unchanged.
+- To store several states in one file, pass a different `name` to each
+  `save_checkpoint` call.
 
-[checkpoint_restart.py](https://github.com/TSGut/yonderdrake/blob/main/demos/fractional_time/checkpoint_restart.py)
-runs the complete cycle.
+`stepper.checkpoint_state()` returns the same state as a dictionary, and
+`stepper.restore_checkpoint(state)` restores it. Use this pair to keep the
+state in memory.
+
+{ref}`stepper-objects` lists the conditions under which each of the four
+methods raises.

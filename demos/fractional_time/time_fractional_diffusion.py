@@ -1,4 +1,6 @@
-"""Homogeneous time-fractional diffusion on the unit square."""
+"""Time-fractional heat equation on the unit square with a known solution."""
+
+from math import gamma, pi, sqrt
 
 from firedrake import (
     Constant,
@@ -8,44 +10,52 @@ from firedrake import (
     SpatialCoordinate,
     TestFunction,
     UnitSquareMesh,
+    assemble,
     dx,
     grad,
     inner,
-    pi,
+    norm,
     sin,
 )
 
-from yonderdrake import CaputoDerivative, Diethelm2008, TimeMemoryStepper
+from yonderdrake import BirkSong, CaputoDerivative, TimeMemoryStepper
 
 
 def main() -> None:
-    """Run homogeneous time-fractional diffusion on the unit square."""
+    """Solve the Caputo heat equation whose solution is t^2 sin(pi x) sin(pi y)."""
     mesh = UnitSquareMesh(16, 16)
     space = FunctionSpace(mesh, "CG", 1)
-    x = SpatialCoordinate(mesh)
-    u = Function(space, name="solution").interpolate(sin(pi * x[0]) * sin(pi * x[1]))
+    x, y = SpatialCoordinate(mesh)
+    u = Function(space, name="u")
     v = TestFunction(space)
+    bc = DirichletBC(space, 0.0, "on_boundary")
     t = Constant(0.0)
     dt = Constant(0.01)
-    bc = DirichletBC(space, 0.0, "on_boundary")
+    alpha = 0.7
 
-    residual = (inner(CaputoDerivative(u, 0.7), v) + inner(grad(u), grad(v))) * dx
-    stepper = TimeMemoryStepper(
-        residual,
-        Diethelm2008(num_modes=64),
-        t,
-        dt,
-        u,
-        bcs=bc,
-        solver_parameters={"ksp_type": "cg", "pc_type": "hypre"},
-    )
+    # The stepper evaluates the residual at t + dt, so the source uses t.
+    profile = sin(pi * x) * sin(pi * y)
+    source = (
+        2.0 * t ** (2.0 - alpha) / gamma(3.0 - alpha) + 2.0 * pi**2 * t**2
+    ) * profile
+    residual = (
+        inner(CaputoDerivative(u, alpha), v)
+        + inner(grad(u), grad(v))
+        - inner(source, v)
+    ) * dx
+    stepper = TimeMemoryStepper(residual, BirkSong(num_modes=48), t, dt, u, bcs=bc)
 
     while float(t) < 0.1 - 0.5 * float(dt):
         stepper.advance()
         t.assign(t + dt)
+        size = norm(u)
+        if mesh.comm.rank == 0:
+            print(f"t = {float(t):.2f}, L2 norm of u = {size:.4e}")
 
-    print(f"advanced to t={float(t):.3f}")
-    print(stepper.solver_stats())
+    exact = float(t) ** 2 * profile
+    error = sqrt(assemble((u - exact) ** 2 * dx(degree=4)))
+    if mesh.comm.rank == 0:
+        print(f"L2 error at t = {float(t):.2f}: {error:.3e}")
 
 
 if __name__ == "__main__":

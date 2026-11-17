@@ -1,6 +1,10 @@
 # Conventions and normalizations
 
-These definitions are normative for the whole library.
+These definitions hold for the whole library.
+
+(time-memory-terminology)=
+The {ref}`time-memory glossary <time-memory-glossary>` defines the terms of
+the time pages.
 
 ## Notation
 
@@ -11,32 +15,16 @@ These definitions are normative for the whole library.
   spectral, zero-exterior Riesz, and periodic Fourier operators are
   different operators.
 
-Orders are immutable and must lie in the open unit interval.
-
-## Time-memory terminology
-
-- **Marker:** a symbolic UFL term such as `CaputoDerivative(u, alpha)` that
-  records which time operator is wanted.
-- **Representation:** the object passed as `representation`, which decides
-  how the memory is approximated, or `None` for exponential memory alone. It is either a diffusive representation,
-  such as `BirkSong`, or a direct method, such as `FullHistory` or `LubichCQ`.
-- **Mode and spectrum:** a diffusive representation replaces the history by
-  memory modes. Its spectrum is the set of mode rates and weights for one
-  order.
-- **Formulation:** how the modes are advanced alongside the field solve:
-  `Recurrence`, `AuxiliaryODE`, or `Oscillator`.
-- **Eliminated recurrence:** the default `Recurrence` formulation. It updates
-  the modes outside the solve, so each solve involves only the physical field.
+Both $\alpha$ and $s$ are fixed at construction and lie in the open unit
+interval.
 
 ## Boundary terminology
 
-- **Spectral:** a fractional power of the homogeneous-Dirichlet or
-  natural-Neumann elliptic operator. See {doc}`spectral-laplacian`.
-- **Zero-exterior Riesz:** a whole-space integral applied after extending the
-  interior function by zero, also called the restricted fractional Laplacian.
-  See {doc}`riesz-laplacian`.
-- **Periodic Fourier:** a Fourier-series multiplier on a uniform flat periodic
-  cell. See {doc}`periodic-laplacian`.
+| Term | Meaning |
+| --- | --- |
+| Spectral | A fractional power of the Laplacian with homogeneous Dirichlet or natural Neumann conditions ({doc}`spectral-laplacian`). |
+| Zero-exterior Riesz | A whole-space integral applied after extending the interior function by zero, also called the restricted fractional Laplacian ({doc}`riesz-laplacian`). |
+| Periodic Fourier | A Fourier-series multiplier on a uniform flat periodic cell ({doc}`periodic-laplacian`). |
 
 ## Fourier transform
 
@@ -85,18 +73,17 @@ $$
 \langle v,Lu\rangle=\int_\Omega v(x)Lu(x)\,dx .
 $$
 
-The dense, matrix-free, and H-matrix backends all compute this action. Since
-the continuous operator is symmetric, the discrete identity
-$\langle v,Lu\rangle=\langle u,Lv\rangle$ is used to check the implementation.
-The action is not symmetrized, so any discrete asymmetry stays visible as a
-diagnostic.
+The dense, matrix-free, and H-matrix backends all compute this action. The
+continuous operator is symmetric, so
+$\langle v,Lu\rangle=\langle u,Lv\rangle$. The backends do not symmetrize
+the discrete action. Its asymmetry comes from the quadrature error and
+decreases as the quadrature is refined.
 
 ## Numerical precision and requested accuracy
 
-The default methods compute quadrature rates and weights with standard 64-bit
-floating-point arithmetic (`float64`). Higher-precision values are used only
-for validation.
+Every method computes its quadrature rates and weights in 64-bit
+floating-point arithmetic (`float64`).
 
-For the default spectral sinc quadrature, a target below meaningful `float64`
-precision is raised to machine epsilon with a warning. A target requiring more
+The spectral operator raises a `sinc_truncation_target` below `float64`
+precision to machine epsilon and emits a warning. A target that needs more
 than 100,000 sinc nodes raises an error.

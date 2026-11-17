@@ -28,7 +28,111 @@ def RieszFractionalLaplacian(
     bcs: Any = None,
     mass_solver_parameters: Any = None,
 ) -> Any:
-    """Create the zero-exterior operator on affine triangles or tetrahedra."""
+    r"""Return the Riesz fractional Laplacian of the zero extension of ``u``.
+
+    The operator applies the whole-space singular integral to the field that
+    equals ``u`` in the domain and zero outside
+    (:doc:`/theory/riesz-laplacian`). :ref:`spectral-vs-riesz` compares it with
+    the other two operators.
+
+    Parameters
+    ----------
+    u : firedrake.Function
+        The field. Its space is scalar ``CG`` of degree 1 or 2 on affine
+        triangles or affine tetrahedra.
+    s : float or firedrake.Constant
+        The order :math:`s`, with :math:`0 < s < 1`. The operator reads the
+        value at construction.
+    extension : {'zero'}, default 'zero'
+        The extension of ``u`` outside the domain. ``'zero'`` is the only
+        value.
+    source_evaluation : {'hybrid', 'endpoint'}, default 'hybrid'
+        How the operator integrates over each source cell. ``'hybrid'`` uses
+        Gauss quadrature for well-separated cells and analytic formulas for
+        near cells. ``'endpoint'`` uses the analytic formulas for every pair.
+    source_quadrature_degree : int, default 6
+        The degree of the Gauss rule on a source cell under ``'hybrid'``.
+        ``'endpoint'`` ignores it.
+    target_quadrature_degree : int, default 6
+        The degree of the rule on a target cell.
+    target_quadrature_rule : {'boundary', 'ordinary'}, default 'boundary'
+        ``'boundary'`` selects Gauss-Jacobi rules on centroid-to-facet sectors
+        that fit the singularity at the facets. ``'ordinary'`` selects a Duffy
+        tensor-Gauss rule.
+    assembly : {'matfree', 'dense', 'hmatrix'}, default 'matfree'
+        The backend (:ref:`riesz-backends`). ``'matfree'`` stores no matrix
+        and evaluates the kernel at every application. ``'dense'`` assembles
+        the full matrix and runs on one MPI rank only. ``'hmatrix'`` stores
+        near blocks densely and compresses far blocks to low ACA rank.
+    compression_tolerance : float, default 1e-6
+        The tolerance of the adaptive cross approximation of ``'hmatrix'``, in
+        the open interval :math:`(0, 1)`.
+    admissibility : float, default 1.0
+        The parameter of the separation test, finite and positive. The test
+        splits cell pairs into near and well-separated pairs for
+        ``'hybrid'``, and cluster pairs into near and far blocks for
+        ``'hmatrix'``.
+    leaf_size : int, default 16
+        The size at which ``'hmatrix'`` stops the subdivision of a cluster.
+    bcs : firedrake.DirichletBC or sequence of firedrake.DirichletBC, optional
+        Homogeneous Dirichlet conditions on the space of ``u`` that together
+        cover the whole boundary. They are required for :math:`s \geq 1/2`.
+    mass_solver_parameters : mapping, optional
+        PETSc options for the mass solve of each application. The default is
+        ``{"ksp_type": "cg", "ksp_rtol": 1e-12, "ksp_atol": 1e-15,
+        "pc_type": "jacobi"}``.
+
+    Returns
+    -------
+    ~yonderdrake.riesz._external.RieszExternalOperator
+        A UFL operator with the shape of ``u``, for use in a residual.
+        Assembly of the operator alone returns a
+        :class:`firedrake.function.Function`.
+
+    Raises
+    ------
+    TypeError
+        If ``s``, ``compression_tolerance`` or ``admissibility`` is not a real
+        number, or if ``u`` has no function space.
+    TypeError
+        If ``bcs`` holds an object that is not a
+        :class:`firedrake.bcs.DirichletBC`, or if ``mass_solver_parameters``
+        is not a mapping.
+    ValueError
+        If ``s`` or ``compression_tolerance`` is outside the open interval
+        :math:`(0, 1)`, or if ``admissibility`` is not finite and positive.
+    ValueError
+        If a quadrature degree or ``leaf_size`` is not a positive ``int``, or
+        if a string option has a value outside its list.
+    ValueError
+        If :math:`s \geq 1/2` and ``bcs`` is ``None``. Also if ``bcs`` is
+        empty, acts on another space, is inhomogeneous, or leaves part of the
+        boundary uncovered.
+    ValueError
+        If the mesh is periodic.
+    NotImplementedError
+        If ``u`` is not scalar, or if the space is not ``CG`` of degree 1 or 2.
+    NotImplementedError
+        If the cells are not triangles in 2D or tetrahedra in 3D, or if the
+        mesh coordinates have a degree above one.
+    NotImplementedError
+        If ``assembly`` is ``'dense'`` on more than one MPI rank, or if PETSc
+        does not use real double-precision scalars.
+
+    Notes
+    -----
+    The first application builds the backend. It raises ``ValueError`` if a
+    cell is degenerate, or if the total cell measure exceeds the measure of
+    the convex hull of the mesh. The second check finds overlapping cells on a
+    convex domain only. On a nonconvex domain, overlapping cells can pass it,
+    and the result is then wrong without an error.
+
+    A solve whose residual contains the operator needs matrix-free solver
+    parameters (:ref:`matrix-free-solver-parameters`).
+
+    A change of ``s`` after construction raises ``RuntimeError`` at the next
+    application. Build a new operator for a new order.
+    """
     try:
         order = float(s)
     except (TypeError, ValueError) as error:
@@ -92,12 +196,23 @@ def RieszFractionalLaplacian(
         raise NotImplementedError(
             "RieszFractionalLaplacian supports scalar fields only"
         )
+    mesh = space.mesh()
+    cell_name = mesh.ufl_cell().cellname
+    supported_cell = (mesh.geometric_dimension, cell_name) in {
+        (2, "triangle"),
+        (3, "tetrahedron"),
+    }
+    if not supported_cell:
+        raise NotImplementedError(
+            "RieszFractionalLaplacian supports affine 2D triangle and "
+            f"3D tetrahedral meshes only; this mesh has {cell_name} cells in "
+            f"{mesh.geometric_dimension}D"
+        )
     element = space.ufl_element()
     if element.family() != "Lagrange" or element.degree() not in {1, 2}:
         raise NotImplementedError(
             "RieszFractionalLaplacian supports continuous Lagrange degree 1 or 2"
         )
-    mesh = space.mesh()
     require_real_float64_petsc()
     boundary_conditions = validate_exterior_bcs(
         space,
@@ -105,14 +220,6 @@ def RieszFractionalLaplacian(
         required=order >= 0.5,
         operator_name="the zero-exterior Riesz realization",
     )
-    supported_cell = (
-        mesh.geometric_dimension == 2 and mesh.ufl_cell().cellname == "triangle"
-    ) or (mesh.geometric_dimension == 3 and mesh.ufl_cell().cellname == "tetrahedron")
-    if not supported_cell:
-        raise NotImplementedError(
-            "RieszFractionalLaplacian supports affine 2D triangle and "
-            "3D tetrahedral meshes only"
-        )
     coordinate_element = mesh.coordinates.function_space().ufl_element()
     coordinate_degree = coordinate_element.degree()
     degree_values = (

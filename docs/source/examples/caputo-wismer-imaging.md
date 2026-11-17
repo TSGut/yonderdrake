@@ -12,8 +12,14 @@ $$
 $$
 
 Each material supplies an indicator $\chi_m$, density $\rho_m$, wave speed
-$c_m$, damping coefficient $b_m$, and fractional order $\alpha_m$. The
-indicators normally partition the domain.
+$c_m$, damping coefficient $b_m$, and fractional order $\alpha_m$. Choose
+indicators that partition the domain.
+
+The fragments on this page are schematic: they use fields and parameters that
+a complete program defines first.
+`demos/gallery/caputo_wismer/visual_caputo_wismer_open_domain_imaging.py` is a
+complete program with materials, sensors, a perfectly matched layer, and three
+images.
 
 ```python
 from yonderdrake.applications import (
@@ -55,14 +61,30 @@ data = result.sensor_data
 ```
 
 `result.final_pressure` is the final field. Pass `record_history=True` to
-retain every pressure field in `result.field_history`. Models without PML use
-the Newmark update with $\beta=$ `stiffness_theta` and $\gamma=1/2$. The
-default $\beta=0$ is the explicit central difference, so `dt` must satisfy the
-usual finite element wave CFL restriction; $\beta\ge1/4$ is unconditionally
-stable. Every $\beta$ gives a second-order update without numerical
-dissipation, so any observed decay comes from the fractional attenuation, the
-impedance boundaries, or the PML. The fractional term is centred in time too,
-by averaging its memory sum over two levels.
+keep every pressure field in `result.field_history`.
+
+The model has these controls:
+
+- `num_modes` is the mode count of the default `BirkSong` representation. Pass
+  another diffusive representation as `representation=`.
+- `stiffness_theta` is the Newmark parameter $\beta$ of a model without PML,
+  with $\gamma=1/2$. The default $\beta=0$ is the explicit central
+  difference, so `dt` must satisfy the CFL restriction of the mesh. A value
+  $\beta\ge1/4$ is unconditionally stable.
+- `attenuation` is `"dissipative"` by default. `"none"` removes the fractional
+  term. `"reversed"` changes its sign and requires
+  `attenuation_filter_length`
+  ({ref}`time-reversal-and-attenuation-compensation`).
+
+Every $\beta$ gives a second-order update without numerical dissipation. Any
+observed decay therefore comes from the fractional attenuation, the impedance
+boundaries, or the PML. The model centres the fractional term in time as well:
+it averages the memory sum over two time levels.
+
+`CaputoWismerStepper` advances the same equation one step at a time in a
+user-written loop. It defaults to $\beta=1/4$ and evaluates the fractional
+term at the end of each step, as `TimeMemoryStepper` does. With damping, that
+evaluation makes the stepper first order in time.
 
 ## Sensors
 
@@ -88,6 +110,12 @@ locations contain one `(x, y)` or `(x, y, z)` row per sensor.
 `sensors.locations` contains the positions used by the model. The pressure and
 sensors share one scalar continuous Lagrange space. CG1 and CG2 are both
 supported in 2D and 3D.
+
+A sensor array has two adjoints of its sampling:
+
+- `sensors.adjoint_field(values)` returns a field, the $L^2$ adjoint.
+- `sensors.adjoint_covector(values)` returns a cofunction, the exact transpose
+  on the coefficient vectors.
 
 ## Acoustic sources
 
@@ -122,8 +150,8 @@ driven_model = CaputoWismerModel(
 
 Volume and boundary sources enter the weak load directly. An array source
 uses the exact transpose of sensor sampling. Its `signals` array is
-time-major, with shape `(num_steps + 1, num_sensors)`. This is useful for controlled
-emission and sensor-trace backpropagation.
+time-major, with shape `(num_steps + 1, num_sensors)`. Use an array source for
+controlled emission and for backpropagation of sensor data.
 
 ## Open boundaries
 
@@ -139,16 +167,19 @@ exterior medium. Set `boundary_id` when only one marked part of the boundary
 uses the condition. A `CaputoWismerSource.boundary(...)` supplies $g$.
 
 For an open-domain calculation, extend the mesh beyond the physical region
-and place a perfectly matched layer in the extension.
-[visual_caputo_wismer_open_domain_imaging.py](https://github.com/TSGut/yonderdrake/blob/main/demos/gallery/caputo_wismer/visual_caputo_wismer_open_domain_imaging.py)
-runs a complete open-domain reconstruction:
+and place a perfectly matched layer (PML) in the extension.
+`demos/gallery/caputo_wismer/visual_caputo_wismer_open_domain_imaging.py`
+computes three one-pass images of an open-domain source: the adjoint image,
+lossless time reversal, and compensated time reversal. It does not run the
+iterative reconstruction.
 
 ```{figure} ../_static/gallery/caputo-wismer-open-domain-imaging.png
-:alt: Open-domain Caputo-Wismer reconstruction with a perfectly matched layer
+:alt: Open-domain Caputo-Wismer model, outgoing pressure, recorded pressure, and three one-pass images
 :class: doc-figure
 
-True source, reconstruction, and sensor data for an open-domain problem whose
-mesh extension carries a perfectly matched layer.
+Top row: the model with its source, sensors, and perfectly matched layer, a
+snapshot of the outgoing pressure, and the recorded pressure. Bottom row: the
+adjoint image, lossless time reversal, and compensated time reversal.
 ```
 
 ```python
@@ -173,23 +204,24 @@ model = CaputoWismerModel(
 
 The outer mesh bounds define the end of the layer. The interior bounds define
 where directional damping begins. Use a homogeneous bath material throughout
-the layer and choose its speed as `reference_speed`. The real-valued auxiliary
-differential equation formulation works in 2D and 3D. PML models advance
-the first-order pressure, velocity, and auxiliary system with the trapezoidal
-rule, which is second order, unconditionally stable, and free of numerical
-dissipation; `stiffness_theta` does not apply to them. They add one
-directional field per spatial axis and, in 3D, one pressure-integral field.
-These fields participate in the exact discrete adjoint.
+the layer and choose its speed as `reference_speed`. The PML works in 2D and
+3D.
 
-PML reduces outgoing reflections but costs more than the scalar pressure
-update. A first-order impedance boundary is useful when the mesh cannot be
-extended or the extra PML fields are not justified.
+A model with a PML advances a first-order system for the pressure, the
+velocity, and the PML fields with the trapezoidal rule. That rule is second
+order, unconditionally stable, and free of numerical dissipation.
+`stiffness_theta` does not apply to it. The PML adds one field per spatial
+axis and, in 3D, one more field. The exact discrete adjoint includes these
+fields.
+
+A PML reduces outgoing reflections but costs more than the scalar pressure
+update. Use a first-order impedance boundary when the mesh cannot be extended.
 
 ## Reconstruction
 
-The same model object defines the forward map and its transpose, so materials,
-PML fields, boundary conditions, time stepping, and sensor normalization
-cannot drift between the two.
+One model object defines the forward map and its transpose. Both therefore
+use the same materials, PML fields, boundary conditions, time stepping, and
+sensor normalization.
 
 ```python
 from yonderdrake.applications import (
@@ -216,20 +248,27 @@ quick_backprojection = reconstruct_initial_pressure(
 )
 ```
 
-The iterative method uses a scaled adjoint warm start, positivity by default,
-and a 100-iteration safety cap. It stops earlier when the optimizer reaches
-the default tolerance of `1e-5`. Both defaults are user-overridable. The
-result records convergence, objective history, function evaluations, and
-forward and adjoint timings. `reconstruct_initial_pressure` returns the last
-iterate whether or not the tolerance was met and emits
-`ReconstructionConvergenceWarning` with the optimizer's reason when it was not.
+The iterative method minimizes the regularized sensor misfit. It starts from a
+scaled adjoint image and enforces positivity by default. The optimizer is
+L-BFGS-B in serial and PETSc TAO on more than one MPI rank. It stops at the
+tolerance `1e-5` or after 100 iterations. Set `tolerance` and
+`max_iterations` to change either.
 
-`method="adjoint"` applies a single exact discrete transpose. It is useful as
-a quick image and as a diagnostic, but it does not minimize the sensor misfit.
+The result records convergence, the objective history, the function
+evaluations, and the forward and adjoint timings.
+`reconstruct_initial_pressure` returns the last iterate. If the optimizer
+stopped before the tolerance, the function emits
+`ReconstructionConvergenceWarning` with the optimizer's reason.
 
+`method="adjoint"` applies the exact discrete transpose once. The result is a
+quick image and a diagnostic. It does not minimize the sensor misfit.
+`method="time_reversal"` runs the time reversal of the next section.
+
+(time-reversal-and-attenuation-compensation)=
 ## Time reversal and attenuation compensation
 
-Sensor traces can also be backpropagated through a modified acoustic model.
+Time reversal backpropagates the sensor data through a modified acoustic
+model.
 
 ```python
 from yonderdrake.applications import time_reverse_sensor_data
@@ -247,21 +286,20 @@ compensated_time_reversal = time_reverse_sensor_data(
 )
 ```
 
-Both variants are adjoint-type images: the traces are weighted by the same
-trapezoid rule as the misfit in `CaputoWismerInverseProblem` and backpropagated
-through the exact transpose of a modified model, so on a model without
-attenuation `compensate_attenuation=False` returns the same field as
-`method="adjoint"`. Lossless time reversal removes the attenuation term
-during backpropagation. Attenuation compensation reverses its sign. That
-inverse evolution amplifies
-high spatial frequencies, so Yonderdrake applies a self-adjoint Helmholtz
-filter to the complete implicit and explicit attenuation action at every
-step. The filter is part of the coupled solve and its exact transpose. A
-direct model with `attenuation="reversed"` therefore requires
-`attenuation_filter_length`. If `filter_length` is omitted from
-`time_reverse_sensor_data`, it defaults to 1.5 times the largest cell diameter.
-Refine the mesh and vary the filter length when assessing image resolution and
-stability.
+Both variants weight the sensor data by the trapezoidal rule of the misfit in
+`CaputoWismerInverseProblem`. Both apply the exact transpose of a modified
+model. On a model without attenuation, `compensate_attenuation=False`
+therefore returns the same field as `method="adjoint"`.
+
+Lossless time reversal removes the attenuation term during backpropagation.
+Attenuation compensation reverses its sign. The reversed evolution amplifies
+high spatial frequencies, so the model applies a self-adjoint Helmholtz filter
+to the attenuation term at every step. A model with `attenuation="reversed"`
+therefore requires `attenuation_filter_length`.
+
+`time_reverse_sensor_data` takes the filter length as `filter_length`. The
+default is 1.5 times the largest cell diameter. Refine the mesh and vary the
+filter length to assess the resolution and stability of the image.
 
 ## Gallery
 
@@ -273,3 +311,9 @@ method follows [Kaltenbacher and Schlintl
 (2022)](https://doi.org/10.1016/j.jcp.2021.110789). The PML uses the
 real-valued formulation of [Kaltenbacher, Kaltenbacher, and Sim
 (2013)](https://doi.org/10.1016/j.jcp.2012.10.016).
+
+For a time-fractional, static-memory Fourier pseudo-spectral model of
+power-law ultrasound absorption, see [King, Gutleb, Treeby, and Cox
+(2025)](https://doi.org/10.1121/10.0035937). For the k-Wave toolbox for
+photoacoustic simulation and reconstruction, see [Treeby and Cox
+(2010)](https://doi.org/10.1117/1.3360308).

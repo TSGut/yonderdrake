@@ -35,11 +35,20 @@ _CAYLEY_POWER_FIT = (0.211, 0.4215, 0.2020)
 
 
 class ModeCountAdvisoryWarning(UserWarning):
-    """Warn that a representation is beyond its useful mode-count range."""
+    """Warn that ``num_modes`` exceeds the recommended maximum of a representation.
+
+    The representation is still constructed. :ref:`mode-count-limits` lists the
+    recommended maximum and the ceiling of each representation.
+    """
 
 
 class StartingCorrectionAdvisoryWarning(UserWarning):
-    """Warn that Lubich starting corrections are poorly conditioned."""
+    """Warn that the starting weights of :class:`~yonderdrake.LubichCQ` are inaccurate.
+
+    The stepper emits the warning when the condition number of the linear
+    system for the starting weights exceeds :math:`10^8`. Lower
+    ``num_corrections`` to remove it.
+    """
 
 
 def _validate_mode_count(
@@ -73,9 +82,32 @@ def _validate_mode_count(
 
 @dataclass(frozen=True, slots=True)
 class FullHistory:
-    """Direct time history with piecewise-linear interpolation."""
+    """Select the L1 method on the stored solution history.
+
+    The method integrates the piecewise-linear history of ``u`` against the
+    kernel (:ref:`direct-time-methods`). It accepts a variable timestep and has
+    no parameter to tune. The stepper stores one field for each accepted step.
+
+    Notes
+    -----
+    :func:`~yonderdrake.TimeMemoryStepper` rejects a ``formulation`` and an
+    :func:`~yonderdrake.ExponentialMemory` marker with this method.
+    """
 
     def describe(self, alpha: float | None = None) -> dict[str, str]:
+        """Return the settings of the method as a dictionary.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            Accepted for a uniform signature. The method ignores it.
+
+        Returns
+        -------
+        dict
+            The settings. The stepper stores this dictionary in a checkpoint and
+            compares it with its own representation on restore.
+        """
         return {
             "representation": "FullHistory",
             "interpolant": "linear",
@@ -84,7 +116,42 @@ class FullHistory:
 
 @dataclass(frozen=True, slots=True)
 class LubichCQ:
-    """Lubich convolution quadrature based on BDF1 or BDF2."""
+    r"""Select Lubich convolution quadrature with a BDF1 or BDF2 symbol.
+
+    The method requires a uniform timestep and stores one field for each
+    accepted step (:ref:`direct-time-methods`).
+
+    Parameters
+    ----------
+    order : {'bdf2', 'bdf1'}, default 'bdf2'
+        The backward difference symbol. The comparison ignores letter case.
+        BDF2 is second-order accurate on smooth solutions, and BDF1 is
+        first-order accurate.
+    num_corrections : int, optional
+        The number of starting weights, from 0 through 16. The weights make the
+        method exact for the powers :math:`t^{\alpha}, t^{2\alpha}, \ldots`. The
+        default is 1 for BDF1 and 2 for BDF2.
+
+    Raises
+    ------
+    TypeError
+        If ``num_corrections`` is not an integer.
+    ValueError
+        If ``order`` is neither ``'bdf1'`` nor ``'bdf2'``, or if
+        ``num_corrections`` lies outside 0 through 16.
+
+    Warns
+    -----
+    StartingCorrectionAdvisoryWarning
+        At the first step, if the linear system for the starting weights has a
+        condition number above :math:`10^8`.
+
+    Notes
+    -----
+    :func:`~yonderdrake.TimeMemoryStepper` rejects a ``formulation`` and an
+    :func:`~yonderdrake.ExponentialMemory` marker with this method. The stepper
+    raises :class:`ValueError` when ``dt`` changes between steps.
+    """
 
     order: str = "bdf2"
     num_corrections: int | None = None
@@ -120,11 +187,32 @@ class LubichCQ:
         return condition
 
     def describe(self, alpha: float | None = None) -> dict[str, Any]:
-        """Describe the CQ rule and its alpha-dependent correction system."""
+        r"""Return the settings of the method as a dictionary.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            An order :math:`\alpha`. When given, the dictionary also holds the
+            starting exponents and the condition number of the starting system.
+
+        Returns
+        -------
+        dict
+            The settings. The stepper stores this dictionary in a checkpoint and
+            compares it with its own representation on restore.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is given and is not a real number.
+        ValueError
+            If ``alpha`` is given and lies outside :math:`(0, 1)`, or if the
+            starting system is singular for this ``alpha``.
+        """
         description: dict[str, Any] = {
             "representation": "LubichCQ",
             "reference": (
-                "doi:10.1137/0517050; doi:10.1007/BF01398686; doi:10.1007/BF01398687"
+                "doi:10.1137/0517050; doi:10.1007/BF01398686; doi:10.1007/BF01462237"
             ),
             "order": self.order,
             "num_corrections": self.num_corrections,
@@ -153,10 +241,47 @@ class LubichCQ:
 
 @dataclass(frozen=True, slots=True)
 class AlikhanovL21Sigma:
-    """Alikhanov's uniform-grid L2-1-sigma Caputo formula."""
+    r"""Select Alikhanov's L2-1\ :math:`\sigma` formula.
+
+    The method is second-order accurate on smooth solutions. It requires a
+    uniform timestep and stores one field for each accepted step
+    (:ref:`direct-time-methods`).
+
+    Notes
+    -----
+    The stepper evaluates the residual at :math:`t + \sigma\,dt` with
+    :math:`\sigma = 1 - \alpha/2`. It replaces ``u`` outside the marker by
+    :math:`\sigma u^{n+1} + (1 - \sigma) u^n`.
+
+    :func:`~yonderdrake.TimeMemoryStepper` raises :class:`NotImplementedError`
+    for a :func:`~yonderdrake.RiemannLiouvilleDerivative` marker and for
+    markers with different orders. It also rejects a ``formulation`` and an
+    :func:`~yonderdrake.ExponentialMemory` marker. The stepper raises
+    :class:`ValueError` when ``dt`` changes between steps.
+    """
 
     def describe(self, alpha: float | None = None) -> dict[str, Any]:
-        """Describe the offset formula and its alpha-dependent sigma."""
+        r"""Return the settings of the method as a dictionary.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            An order :math:`\alpha`. When given, the dictionary also holds
+            :math:`\sigma = 1 - \alpha/2`.
+
+        Returns
+        -------
+        dict
+            The settings. The stepper stores this dictionary in a checkpoint and
+            compares it with its own representation on restore.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is given and is not a real number.
+        ValueError
+            If ``alpha`` is given and lies outside :math:`(0, 1)`.
+        """
         description: dict[str, Any] = {
             "representation": "AlikhanovL21Sigma",
             "reference": "doi:10.1016/j.jcp.2014.09.031",
@@ -183,7 +308,30 @@ def _immutable_complex_array(values: Any) -> np.ndarray:
 
 @dataclass(frozen=True)
 class ComplexContourSpectrum:
-    """Conjugate-symmetric complex nodes for one CQ history contour."""
+    """Hold the complex nodes and weights of one contour of the fast method.
+
+    :meth:`FastObliviousCQ.contour_spectrum
+    <yonderdrake.FastObliviousCQ.contour_spectrum>` returns this object. The
+    arrays are read-only.
+
+    Parameters
+    ----------
+    rates : numpy.ndarray
+        The contour nodes, a one-dimensional complex array of odd length. The
+        node at position ``k`` from the end is the conjugate of node ``k``.
+    weights : numpy.ndarray
+        The quadrature weights, with the shape and the conjugate symmetry of
+        ``rates``.
+    metadata : mapping
+        The settings that produced the contour. The object stores a read-only
+        copy.
+
+    Raises
+    ------
+    ValueError
+        If the arrays are not one-dimensional and equal-sized, have an even or
+        zero length, contain a nonfinite value, or lack the conjugate symmetry.
+    """
 
     rates: np.ndarray
     weights: np.ndarray
@@ -228,7 +376,50 @@ _TALBOT_MIN_TARGET_ERROR = 1.0e-8
 
 @dataclass(frozen=True, slots=True)
 class FastObliviousCQ:
-    """Fast BDF1 convolution quadrature with dyadic contour histories."""
+    r"""Select fast and oblivious BDF1 convolution quadrature.
+
+    The method applies the most recent increments exactly and compresses older
+    increments on Talbot contours over dyadic blocks
+    (:ref:`direct-time-methods`). The stepper stores a number of fields that
+    grows with the logarithm of the step count. The method is first-order
+    accurate and requires a uniform timestep.
+
+    Parameters
+    ----------
+    target_error : float, default 1.0e-6
+        The bound on the relative error of every contour weight, for
+        :math:`\alpha \le 0.9`. The value lies in :math:`[10^{-8}, 1)`. It
+        selects the default of ``nodes_per_level``.
+    num_levels : int, default 16
+        The number of dyadic levels, from 1 through 60. A run takes at most
+        ``2**num_levels - 1`` steps (:attr:`max_steps`).
+    nodes_per_level : int, optional
+        The contour has ``2 * nodes_per_level + 1`` nodes at each level. The
+        value lies between 4 and 64. The default follows from ``target_error``
+        and ``direct_steps``.
+    direct_steps : int, default 20
+        The number of recent increments that the method applies exactly, from
+        6 through 4096.
+    contour : {'talbot'}, default 'talbot'
+        The contour family. The comparison ignores letter case.
+
+    Raises
+    ------
+    TypeError
+        If ``num_levels``, ``direct_steps`` or ``nodes_per_level`` is not an
+        integer.
+    ValueError
+        If ``target_error``, ``num_levels``, ``direct_steps`` or
+        ``nodes_per_level`` lies outside its range, or if ``contour`` is not
+        ``'talbot'``.
+
+    Notes
+    -----
+    :func:`~yonderdrake.TimeMemoryStepper` rejects a ``formulation`` and an
+    :func:`~yonderdrake.ExponentialMemory` marker with this method. The stepper
+    raises :class:`ValueError` when ``dt`` changes between steps. It raises
+    :class:`RuntimeError` at the step after :attr:`max_steps`.
+    """
 
     target_error: float = 1.0e-6
     num_levels: int = 16
@@ -285,15 +476,32 @@ class FastObliviousCQ:
 
     @property
     def max_steps(self) -> int:
-        """Largest supported step index for the configured dyadic levels."""
+        """The largest number of steps of one run, ``2**num_levels - 1``."""
         return int(2**self.num_levels - 1)
 
     def contour_ages(self, level: int) -> tuple[int, int]:
-        """Youngest and oldest increment age, in steps, served by ``level``.
+        """Return the range of increment ages that one dyadic level serves.
 
-        The dyadic walk in :mod:`yonderdrake.time.fast_cq` only consults a
-        block of size ``2**level`` once its whole content is at least this
-        old, and never once a larger aligned block could serve the ages.
+        An increment has age ``k`` at a step when the stepper accepted it ``k``
+        steps earlier. The contour of a level is sized for this range of ages.
+
+        Parameters
+        ----------
+        level : int
+            The dyadic level, from 0 through ``num_levels - 1``. A block of this
+            level holds ``2**level`` increments.
+
+        Returns
+        -------
+        tuple of int
+            The youngest and the oldest age, in steps.
+
+        Raises
+        ------
+        TypeError
+            If ``level`` is not an integer.
+        ValueError
+            If ``level`` lies outside 0 through ``num_levels - 1``.
         """
         if isinstance(level, bool) or not isinstance(level, int):
             raise TypeError("level must be an integer")
@@ -310,7 +518,30 @@ class FastObliviousCQ:
         step_size: float,
         level: int,
     ) -> ComplexContourSpectrum:
-        """Build the published local contour for one dyadic history level."""
+        r"""Return the Talbot contour of one dyadic level.
+
+        Parameters
+        ----------
+        alpha : float
+            The order :math:`\alpha`, with :math:`0 < \alpha < 1`.
+        step_size : float
+            The uniform timestep, finite and positive.
+        level : int
+            The dyadic level, from 0 through ``num_levels - 1``.
+
+        Returns
+        -------
+        ~yonderdrake.time.representations.core.ComplexContourSpectrum
+            The contour nodes, the weights, and the metadata.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is not a real number, or if ``level`` is not an integer.
+        ValueError
+            If ``alpha`` lies outside :math:`(0, 1)`, if ``step_size`` is not
+            finite and positive, or if ``level`` lies outside its range.
+        """
         order = _validate_alpha(alpha)
         step = float(step_size)
         if not isfinite(step) or step <= 0.0:
@@ -359,7 +590,26 @@ class FastObliviousCQ:
         return ComplexContourSpectrum(rates, weights, metadata)
 
     def describe(self, alpha: float | None = None) -> dict[str, Any]:
-        """Describe the bounded dyadic fast-CQ configuration."""
+        r"""Return the settings of the method as a dictionary.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            An order :math:`\alpha`. When given, the dictionary also holds it.
+
+        Returns
+        -------
+        dict
+            The settings. The stepper stores this dictionary in a checkpoint and
+            compares it with its own representation on restore.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is given and is not a real number.
+        ValueError
+            If ``alpha`` is given and lies outside :math:`(0, 1)`.
+        """
         description: dict[str, Any] = {
             "representation": "FastObliviousCQ",
             "reference": "doi:10.1137/050623139",
@@ -392,7 +642,33 @@ def _immutable_float_array(values: Any) -> FloatArray:
 
 @dataclass(frozen=True)
 class DiffusiveSpectrum:
-    """Normalized positive-rate approximation of a Caputo kernel."""
+    r"""Hold the rates and weights of the memory modes of one order.
+
+    The ``spectrum`` method of every positive-rate representation returns this
+    object. The arrays are read-only.
+
+    Parameters
+    ----------
+    rates : numpy.ndarray
+        The decay rates :math:`\lambda_j`, a one-dimensional array of finite
+        positive values.
+    weights : numpy.ndarray
+        The weights :math:`w_j`, finite and positive, with the shape of
+        ``rates``.
+    metadata : mapping
+        The settings that produced the modes, such as ``'num_modes'`` and
+        ``'quadrature_nodes'``. The object stores a read-only copy.
+
+    Raises
+    ------
+    ValueError
+        If the arrays are not one-dimensional and equal-sized, are empty, or
+        contain a value that is not finite and positive.
+
+    Notes
+    -----
+    :ref:`diffusive-representations` defines the modes.
+    """
 
     rates: FloatArray
     weights: FloatArray
@@ -418,7 +694,28 @@ class DiffusiveSpectrum:
 
 @dataclass(frozen=True)
 class OscillatorSpectrum:
-    """Positive-frequency quadrature for an undamped oscillator memory."""
+    """Hold the frequencies and weights of the modes of ``SineDiffusive``.
+
+    :meth:`SineDiffusive.spectrum <yonderdrake.SineDiffusive.spectrum>` returns
+    this object. The arrays are read-only.
+
+    Parameters
+    ----------
+    frequencies : numpy.ndarray
+        The oscillator frequencies, a one-dimensional array of finite positive
+        values.
+    weights : numpy.ndarray
+        The weights, finite and positive, with the shape of ``frequencies``.
+    metadata : mapping
+        The settings that produced the modes. The object stores a read-only
+        copy.
+
+    Raises
+    ------
+    ValueError
+        If the arrays are not one-dimensional and equal-sized, are empty, or
+        contain a value that is not finite and positive.
+    """
 
     frequencies: FloatArray
     weights: FloatArray
@@ -582,7 +879,25 @@ class _JacobiRepresentation:
         raise NotImplementedError
 
     def spectrum(self, alpha: float) -> DiffusiveSpectrum:
-        """Generate a normalized spectrum for one immutable Caputo order."""
+        r"""Return the rates and weights of the memory modes for one order.
+
+        Parameters
+        ----------
+        alpha : float
+            The order :math:`\alpha`, with :math:`0 < \alpha < 1`.
+
+        Returns
+        -------
+        ~yonderdrake.time.representations.core.DiffusiveSpectrum
+            The rates in increasing order, the weights, and the metadata.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is not a real number.
+        ValueError
+            If ``alpha`` lies outside :math:`(0, 1)`.
+        """
         order = _validate_alpha(alpha)
         jacobi_alpha, jacobi_beta = self._jacobi_exponents(order)
         nodes, quadrature_weights = gauss_jacobi(
@@ -619,7 +934,27 @@ class _JacobiRepresentation:
         return DiffusiveSpectrum(rates, weights, metadata)
 
     def describe(self, alpha: float | None = None) -> dict[str, Any]:
-        """Describe configuration, or full generated metadata when ordered."""
+        r"""Return the settings of the representation as a dictionary.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            An order :math:`\alpha`. When given, the dictionary is the metadata of
+            ``spectrum(alpha)``, which includes the quadrature nodes.
+
+        Returns
+        -------
+        dict
+            The settings. The stepper stores ``describe(alpha)`` in a checkpoint and
+            compares it with its own representation on restore.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is given and is not a real number.
+        ValueError
+            If ``alpha`` is given and lies outside :math:`(0, 1)`.
+        """
         if alpha is None:
             return {
                 "representation": self._name,
@@ -633,15 +968,62 @@ class _JacobiRepresentation:
 
 
 class Cayley(_JacobiRepresentation):
-    """Cayley-transform diffusive spectrum with a selectable exponent.
+    """Select Gauss-Jacobi memory modes after a Cayley map of chosen exponent.
 
-    The rate map is ``((1 - x) / (1 + x)) ** power`` over the Gauss-Jacobi
-    reference interval, so ``power`` sets how many decades of relaxation rate
-    a given mode count spans. `Diethelm2008` and `BirkSong` are the published
-    ``power=2`` and ``power=4`` members of this family.
+    The rates are :math:`((1 - x)/(1 + x))^p` at the Gauss-Jacobi nodes
+    :math:`x`. The exponent :math:`p` sets the number of decades of rate that
+    the modes span (:ref:`diffusive-representations`). Give either ``power`` or
+    the pair ``t_final`` and ``min_step``.
 
-    Pass ``t_final`` and ``min_step`` to size the exponent from the time range
-    the problem needs, or ``power`` to set it directly.
+    Parameters
+    ----------
+    num_modes : int
+        The number of memory modes, from 1 through 16,384.
+    power : float, optional
+        The exponent :math:`p`, finite and positive, and different from 1.
+    t_final : float, optional
+        The length of the time interval of the run. With ``min_step``, it
+        selects the exponent.
+    min_step : float, optional
+        The smallest timestep of the run, smaller than ``t_final``.
+    rate_scale : float, default 1.0
+        A positive factor that multiplies every rate. The weights change with
+        it, so the modes approximate the same kernel on a shifted rate range.
+
+    Attributes
+    ----------
+    num_modes : int
+        The number of memory modes.
+
+    Raises
+    ------
+    TypeError
+        If ``num_modes`` is not an integer.
+    ValueError
+        If ``num_modes`` is below 1 or above 16,384, or if
+        ``rate_scale`` is not finite and positive.
+    ValueError
+        If ``power`` is given together with ``t_final`` or ``min_step``, or if
+        none of the three is given.
+    ValueError
+        If only one of ``t_final`` and ``min_step`` is given, if either is not
+        finite and positive, or if ``min_step`` is not smaller than ``t_final``.
+    ValueError
+        If ``power`` is not finite and positive, or if ``power`` equals 1.
+
+    Warns
+    -----
+    ModeCountAdvisoryWarning
+        If ``num_modes`` exceeds 256.
+
+    Notes
+    -----
+    With ``t_final`` and ``min_step``, the exponent grows with the number of
+    decades between the two values and with ``num_modes``. It lies between 2
+    and 12. :attr:`power` reports it.
+
+    :class:`~yonderdrake.Diethelm2008` is ``Cayley(n, power=2)`` and
+    :class:`~yonderdrake.BirkSong` is ``Cayley(n, power=4)``.
     """
 
     _name = "Cayley"
@@ -682,7 +1064,7 @@ class Cayley(_JacobiRepresentation):
 
     @property
     def power(self) -> float:
-        """Return the Cayley exponent this spectrum was built with."""
+        """The exponent :math:`p` of the Cayley map."""
         return self._power
 
     def _jacobi_exponents(self, alpha: float) -> tuple[float, float]:
@@ -707,7 +1089,27 @@ class Cayley(_JacobiRepresentation):
         return rates, weights
 
     def describe(self, alpha: float | None = None) -> dict[str, Any]:
-        """Describe configuration, or full generated metadata when ordered."""
+        r"""Return the settings of the representation as a dictionary.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            An order :math:`\alpha`. When given, the dictionary is the metadata of
+            ``spectrum(alpha)``, which includes the quadrature nodes.
+
+        Returns
+        -------
+        dict
+            The settings. The stepper stores ``describe(alpha)`` in a checkpoint and
+            compares it with its own representation on restore.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is given and is not a real number.
+        ValueError
+            If ``alpha`` is given and lies outside :math:`(0, 1)`.
+        """
         described = super().describe(alpha)
         described["power"] = self._power
         if alpha is None:
@@ -716,10 +1118,46 @@ class Cayley(_JacobiRepresentation):
 
 
 class Jacobi(_JacobiRepresentation):
-    """Two-parameter Gauss-Jacobi diffusive representation.
+    r"""Select Gauss-Jacobi memory modes with two map exponents.
 
-    ``sigma`` controls the rate-map behaviour near ``x=1`` and ``rho``
-    controls it near ``x=-1``. Both parameters must be finite and positive.
+    The rates are :math:`(1 - x)^{\sigma}/(1 + x)^{\rho}` at the Gauss-Jacobi
+    nodes :math:`x`. A larger ``sigma`` extends the low-rate end, and a larger
+    ``rho`` extends the high-rate end (:ref:`diffusive-representations`). The
+    class has no automatic choice of the exponents.
+
+    Parameters
+    ----------
+    num_modes : int
+        The number of memory modes, from 1 through 16,384.
+    sigma : float
+        The exponent :math:`\sigma`, finite and positive.
+    rho : float
+        The exponent :math:`\rho`, finite and positive.
+    rate_scale : float, default 1.0
+        A positive factor that multiplies every rate. The weights change with
+        it, so the modes approximate the same kernel on a shifted rate range.
+
+    Attributes
+    ----------
+    num_modes : int
+        The number of memory modes.
+
+    Raises
+    ------
+    TypeError
+        If ``num_modes`` is not an integer.
+    ValueError
+        If ``num_modes`` is below 1 or above 16,384, or if ``rate_scale``,
+        ``sigma`` or ``rho`` is not finite and positive.
+
+    Warns
+    -----
+    ModeCountAdvisoryWarning
+        If ``num_modes`` exceeds 256.
+
+    Notes
+    -----
+    ``Jacobi(n, sigma=p, rho=p)`` gives the modes of ``Cayley(n, power=p)``.
     """
 
     _name = "Jacobi"
@@ -739,12 +1177,12 @@ class Jacobi(_JacobiRepresentation):
 
     @property
     def sigma(self) -> float:
-        """Return the exponent controlling the low-rate end of the map."""
+        r"""The exponent :math:`\sigma` of the low-rate end of the map."""
         return self._sigma
 
     @property
     def rho(self) -> float:
-        """Return the exponent controlling the high-rate end of the map."""
+        r"""The exponent :math:`\rho` of the high-rate end of the map."""
         return self._rho
 
     def _jacobi_exponents(self, alpha: float) -> tuple[float, float]:
@@ -774,7 +1212,28 @@ class Jacobi(_JacobiRepresentation):
         return rates, weights
 
     def spectrum(self, alpha: float) -> DiffusiveSpectrum:
-        """Generate a normalized spectrum for one immutable Caputo order."""
+        r"""Return the rates and weights of the memory modes for one order.
+
+        Parameters
+        ----------
+        alpha : float
+            The order :math:`\alpha`, with :math:`0 < \alpha < 1`.
+
+        Returns
+        -------
+        ~yonderdrake.time.representations.core.DiffusiveSpectrum
+            The rates in increasing order, the weights, and the metadata.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is not a real number.
+        ValueError
+            If ``alpha`` lies outside :math:`(0, 1)`.
+        ValueError
+            If :math:`\sigma\alpha + \rho(1 - \alpha) = 1`, where the Gauss-Jacobi
+            recurrence degenerates.
+        """
         order = _validate_alpha(alpha)
         exponent_sum = self._sigma * order + self._rho * (1.0 - order)
         if abs(exponent_sum - 1.0) <= _JACOBI_DEGENERACY_TOLERANCE:
@@ -785,7 +1244,29 @@ class Jacobi(_JacobiRepresentation):
         return super().spectrum(order)
 
     def describe(self, alpha: float | None = None) -> dict[str, Any]:
-        """Describe configuration, or full generated metadata when ordered."""
+        r"""Return the settings of the representation as a dictionary.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            An order :math:`\alpha`. When given, the dictionary is the metadata of
+            ``spectrum(alpha)``, which includes the quadrature nodes.
+
+        Returns
+        -------
+        dict
+            The settings. The stepper stores ``describe(alpha)`` in a checkpoint and
+            compares it with its own representation on restore.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is given and is not a real number.
+        ValueError
+            If ``alpha`` is given and lies outside :math:`(0, 1)`.
+        ValueError
+            If ``alpha`` is given and :math:`\sigma\alpha + \rho(1 - \alpha) = 1`.
+        """
         described = super().describe(alpha)
         described["rho"] = self._rho
         described["sigma"] = self._sigma
@@ -799,7 +1280,37 @@ class Jacobi(_JacobiRepresentation):
 
 
 class Diethelm2008(_JacobiRepresentation):
-    """Diethelm's 2008 Gauss-Jacobi improvement of the diffusive representation."""
+    """Select the Gauss-Jacobi memory modes of Diethelm (2008).
+
+    The class is :class:`~yonderdrake.Cayley` with ``power=2``
+    (:ref:`convenience-constructors`). It fits a narrow range of rates.
+
+    Parameters
+    ----------
+    num_modes : int
+        The number of memory modes, from 1 through 16,384.
+    rate_scale : float, default 1.0
+        A positive factor that multiplies every rate. The weights change with
+        it, so the modes approximate the same kernel on a shifted rate range.
+
+    Attributes
+    ----------
+    num_modes : int
+        The number of memory modes.
+
+    Raises
+    ------
+    TypeError
+        If ``num_modes`` is not an integer.
+    ValueError
+        If ``num_modes`` is below 1 or above 16,384, or if
+        ``rate_scale`` is not finite and positive.
+
+    Warns
+    -----
+    ModeCountAdvisoryWarning
+        If ``num_modes`` exceeds 256.
+    """
 
     _name = "Diethelm2008"
     _reference = "doi:10.1007/s11075-008-9193-8"
@@ -824,7 +1335,39 @@ class Diethelm2008(_JacobiRepresentation):
 
 
 class BirkSong(_JacobiRepresentation):
-    """Birk-Song's squared Cayley-transform Gauss-Jacobi spectrum."""
+    """Select the Gauss-Jacobi memory modes of Birk and Song (2010).
+
+    The class is :class:`~yonderdrake.Cayley` with ``power=4``
+    (:ref:`convenience-constructors`). :ref:`choosing-a-method` recommends it
+    as the default representation.
+
+    Parameters
+    ----------
+    num_modes : int
+        The number of memory modes, from 1 through 16,384. The stepper stores
+        one field for each memory mode of each marker.
+    rate_scale : float, default 1.0
+        A positive factor that multiplies every rate. The weights change with
+        it, so the modes approximate the same kernel on a shifted rate range.
+
+    Attributes
+    ----------
+    num_modes : int
+        The number of memory modes.
+
+    Raises
+    ------
+    TypeError
+        If ``num_modes`` is not an integer.
+    ValueError
+        If ``num_modes`` is below 1 or above 16,384, or if
+        ``rate_scale`` is not finite and positive.
+
+    Warns
+    -----
+    ModeCountAdvisoryWarning
+        If ``num_modes`` exceeds 256.
+    """
 
     _name = "BirkSong"
     _reference = "doi:10.1007/s00466-010-0510-4"

@@ -106,4 +106,10 @@ class StepperLifecycle:
         self._linear_iterations = 0
 
     def invalidate_jacobian(self) -> None:
+        """Discard the nonlinear solver of the stepper.
+
+        The next ``advance()`` builds a new
+        :class:`~firedrake.variational_solver.NonlinearVariationalSolver`, which
+        assembles the Jacobian again. The state and the counters stay unchanged.
+        """
         self._rebuild_solver = True

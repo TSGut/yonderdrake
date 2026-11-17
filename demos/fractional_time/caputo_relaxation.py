@@ -20,7 +20,7 @@ def main() -> None:
     u = Function(space, name="relaxation").assign(1.0)
     v = TestFunction(space)
     t = Constant(0.0)
-    dt = Constant(0.02)
+    dt = Constant(0.01)
 
     residual = (inner(CaputoDerivative(u, 0.6), v) + inner(u, v)) * dx
     stepper = TimeMemoryStepper(

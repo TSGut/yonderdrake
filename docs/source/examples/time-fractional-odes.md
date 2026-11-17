@@ -1,143 +1,124 @@
 # Fractional time derivatives
 
+Every example on this page is a scalar ODE on a one-cell mesh. The scripts
+are in `demos/fractional_time/`.
+
 ## Caputo relaxation
 
-[caputo_relaxation.py](https://github.com/TSGut/yonderdrake/blob/main/demos/fractional_time/caputo_relaxation.py)
-solves
+`caputo_relaxation.py` solves
 
 $$
 D_C^{0.6}u+u=0,\qquad u(0)=1,
 $$
 
-with 48 Birk-Song modes and the default eliminated recurrence:
+with 48 Birk-Song memory modes and the default eliminated recurrence:
 
-```python
-F = (fd.inner(CaputoDerivative(u, 0.6), v) + fd.inner(u, v)) * fd.dx
-stepper = TimeMemoryStepper(F, BirkSong(48), t, dt, u)
+```{literalinclude} ../../../demos/fractional_time/caputo_relaxation.py
+:language: python
+:start-at: "residual = (inner(CaputoDerivative"
+:end-before: "while float(t)"
+:dedent: 4
 ```
 
-Increment `t` after each successful `advance()`. See {doc}`refining` for
-which control to refine.
+{doc}`../quickstart` shows the complete script. {doc}`refining` says which
+control to refine.
 
 ## Changing the representation
 
-Only one argument changes:
+To change the representation, change the second argument of the stepper. In
+`caputo_relaxation.py`, replace the stepper by:
 
 ```python
-stepper = TimeMemoryStepper(F, Diethelm2008(48), t, dt, u)
+stepper = TimeMemoryStepper(residual, Diethelm2008(num_modes=48), t, dt, u)
 ```
 
-Equal mode counts do not imply equal error. To compare fairly, fix the
-timestep and problem, refine each mode count independently, and measure both
-against the same analytic or high-accuracy reference.
-See {ref}`time-derivative-representation-benchmarks` for comparisons across
-every available spectrum.
+Import `Diethelm2008` from `yonderdrake`. Equal mode counts do not give equal
+errors. To compare two representations:
 
-`FullHistory` stores the solution history directly and has no quadrature
-spectrum to tune:
+1. Fix the problem and the timestep.
+2. Refine the mode count of each representation separately.
+3. Measure both against the same analytic or high-accuracy reference.
+
+{ref}`time-derivative-representation-benchmarks` compares every
+representation in this way.
+
+`FullHistory` stores the solution history and has no spectrum to tune. In
+`caputo_relaxation.py`, replace the stepper by:
 
 ```python
-stepper = TimeMemoryStepper(F, FullHistory(), t, dt, u)
+stepper = TimeMemoryStepper(residual, FullHistory(), t, dt, u)
 ```
 
-This stores one solution increment per accepted step, so cost grows with the
-number of steps. It is the natural reference method
-({ref}`time-stepping`).
+`FullHistory` stores one field for each step, so its cost grows with the
+number of steps. Use it as the reference method ({ref}`direct-time-methods`).
 
 ## Choosing modes from an error target
 
-[caputo_sum_of_exponentials.py](https://github.com/TSGut/yonderdrake/blob/main/demos/fractional_time/caputo_sum_of_exponentials.py)
-solves the same relaxation problem with a mode count derived from an absolute
-kernel tolerance:
+`caputo_sum_of_exponentials.py` solves the same relaxation problem.
+`SumOfExponentials` derives its mode count from an absolute error target for
+the kernel:
 
-```python
-representation = SumOfExponentials(
-    target_error=1e-6,
-    min_step=0.02,
-    t_final=1.0,
-)
-stepper = TimeMemoryStepper(F, representation, t, dt, u)
+```{literalinclude} ../../../demos/fractional_time/caputo_sum_of_exponentials.py
+:language: python
+:start-after: "[docs-begin representation]"
+:end-before: "[docs-end representation]"
+:dedent: 4
 ```
 
-The declared interval is checked during stepping. Lowering the timestep
-therefore also means rebuilding the representation with the new `min_step`.
+The stepper checks every step against the interval from `min_step` to
+`t_final`. To lower the timestep, rebuild the representation with the new
+`min_step`.
 
 ## Comparing the sine diffusive construction
 
-[caputo_sine_diffusive.py](https://github.com/TSGut/yonderdrake/blob/main/demos/fractional_time/caputo_sine_diffusive.py)
-recovers the prescribed solution $u=t$ from its analytic Caputo derivative:
+`caputo_sine_diffusive.py` recovers the solution $u=t$ from its analytic
+Caputo derivative:
 
-```python
-stepper = TimeMemoryStepper(
-    F,
-    SineDiffusive(128),
-    t,
-    dt,
-    u,
-    formulation=Oscillator(),
-)
+```{literalinclude} ../../../demos/fractional_time/caputo_sine_diffusive.py
+:language: python
+:start-after: "[docs-begin problem]"
+:end-before: "[docs-end problem]"
+:dedent: 4
 ```
 
-The method stores two fields per mode. It is a comparison-only implementation
-because its quadrature converges slowly and its undamped errors persist over
-long integrations. See {ref}`diffusive representations
-<diffusive-representations>` for the representation and its measured
-limitations.
+{ref}`sine-diffusive-oscillators` describes the representation and its
+`Oscillator` formulation.
 
 ## Changing the formulation
 
-`AuxiliaryODE` solves the physical field and all modes together in $m+1$ mixed
-fields, which makes the memory available to PETSc:
+`AuxiliaryODE` solves the physical field and all memory modes together as
+$m+1$ mixed fields, so PETSc has access to the memory fields.
+`caputo_auxiliary_ode.py` uses it with six memory modes:
 
-```python
-stepper = TimeMemoryStepper(
-    F,
-    BirkSong(8),
-    t,
-    dt,
-    u,
-    formulation=AuxiliaryODE(scheme="backward_euler"),
-)
+```{literalinclude} ../../../demos/fractional_time/caputo_auxiliary_ode.py
+:language: python
+:start-after: "[docs-begin stepper]"
+:end-before: "[docs-end stepper]"
+:dedent: 4
 ```
 
-`"trapezoidal"` is the other supported scheme. It is approximately second
-order for smooth solutions but falls to first order at a $t^\alpha$ initial
-singularity. The default recurrence instead solves one physical field and
-stores $m$ histories, and is substantially cheaper. Choose the auxiliary
-formulation when PETSc needs field access to the memory variables.
-[caputo_auxiliary_ode.py](https://github.com/TSGut/yonderdrake/blob/main/demos/fractional_time/caputo_auxiliary_ode.py)
-shows the field split. See
-{doc}`solvers-and-mpi` for the PETSc side.
+`scheme="trapezoidal"` is the other scheme. {ref}`time-stepping` gives the
+cost, accuracy and restrictions of `AuxiliaryODE`. {doc}`solvers-and-mpi`
+explains the field split that the script passes as `solver_parameters`.
+
+The direct methods `FullHistory`, `LubichCQ`, `FastObliviousCQ`, and
+`AlikhanovL21Sigma` take no `formulation` argument.
 
 ## Riemann-Liouville
 
-Switch only the marker:
+To use the Riemann-Liouville derivative, change the marker. In
+`caputo_relaxation.py`, replace the residual by:
 
 ```python
-F = (fd.inner(RiemannLiouvilleDerivative(u, alpha), v) + fd.inner(u, v)) * fd.dx
-stepper = TimeMemoryStepper(F, BirkSong(48), t, dt, u)
+residual = (inner(RiemannLiouvilleDerivative(u, 0.6), v) + inner(u, v)) * dx
 ```
 
-The stepper evaluates
-
-$$
-D_{RL}^{\alpha}u(t)
-=D_C^\alpha u(t)
-+\frac{u(t_0)}{\Gamma(1-\alpha)}(t-t_0)^{-\alpha},
-$$
-
-where $t_0$ is the value of `t` at construction and the trace term is exact.
-`stepper.reset(u0, t0=new_time)` sets a new lower limit and trace. Every
-formulation and representation accepts the Riemann-Liouville marker;
-`FullHistory()` uses the default eliminated formulation.
-
-The Riemann-Liouville derivative of a nonzero constant includes its initial
-trace term. The interface assumes a classical trace $u(t_0)$. Arbitrary prehistory
-and fractional-integral initial data are not represented
-({ref}`time-derivatives`).
+Import `RiemannLiouvilleDerivative` from `yonderdrake`. The stepper adds the
+initial-trace term of $u(t_0)$, where $t_0$ is the value of `t` at
+construction. {ref}`riemann-liouville-initial-trace` gives the formula and
+its restrictions.
 
 ## Exponential memory
 
-`ExponentialMemory` and `CaputoFabrizioOperator` are bounded-kernel
-fading-memory operators that need no representation. See
-{ref}`exponential-memory`.
+`ExponentialMemory` and `CaputoFabrizioOperator` have bounded kernels and
+need no representation. {doc}`exponential-memory` gives an example.

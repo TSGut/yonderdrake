@@ -33,7 +33,31 @@ def ring_sensor_locations(
     *,
     center: Sequence[float] = (0.0, 0.0),
 ) -> np.ndarray:
-    """Return uniformly spaced sensor centres on a two-dimensional ring."""
+    """Return sensor centres at uniform angles on a circle.
+
+    Parameters
+    ----------
+    num_sensors : int
+        The number of sensors, at least 1.
+    radius : float
+        The radius of the circle, finite and positive.
+    center : sequence of float, optional
+        The centre of the circle. The default is the origin.
+
+    Returns
+    -------
+    numpy.ndarray
+        An array of shape ``(num_sensors, 2)`` with one row for each sensor.
+        The first sensor lies at the angle zero.
+
+    Raises
+    ------
+    TypeError
+        If ``radius`` is not a real number.
+    ValueError
+        If ``num_sensors`` is not a positive ``int``, if ``radius`` is not
+        finite and positive, or if ``center`` does not hold two finite numbers.
+    """
     if (
         not isinstance(num_sensors, int)
         or isinstance(num_sensors, bool)
@@ -54,7 +78,33 @@ def sphere_sensor_locations(
     *,
     center: Sequence[float] = (0.0, 0.0, 0.0),
 ) -> np.ndarray:
-    """Return approximately uniform sensor centres on a three-dimensional sphere."""
+    """Return sensor centres in a golden-angle arrangement on a sphere.
+
+    The arrangement covers the sphere with approximately uniform density.
+
+    Parameters
+    ----------
+    num_sensors : int
+        The number of sensors, at least 1.
+    radius : float
+        The radius of the sphere, finite and positive.
+    center : sequence of float, optional
+        The centre of the sphere. The default is the origin.
+
+    Returns
+    -------
+    numpy.ndarray
+        An array of shape ``(num_sensors, 3)`` with one row for each sensor.
+
+    Raises
+    ------
+    TypeError
+        If ``radius`` is not a real number.
+    ValueError
+        If ``num_sensors`` is not a positive ``int``, if ``radius`` is not
+        finite and positive, or if ``center`` does not hold three finite
+        numbers.
+    """
     if (
         not isinstance(num_sensors, int)
         or isinstance(num_sensors, bool)
@@ -73,7 +123,33 @@ def sphere_sensor_locations(
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CaputoWismerMaterial:
-    """One piecewise acoustic material in a Caputo-Wismer model."""
+    r"""Describe one material of a Caputo-Wismer model.
+
+    :doc:`/examples/caputo-wismer-imaging` states the equation in which the
+    five fields appear. The object stores each parameter as an attribute of the
+    same name. Every parameter is keyword-only.
+
+    Parameters
+    ----------
+    indicator : ufl.core.expr.Expr
+        The indicator :math:`\chi_m` of the region that the material fills. The
+        indicators of all materials of a model partition the domain.
+    density : float or ufl.core.expr.Expr
+        The density :math:`\rho_m`.
+    wave_speed : float or ufl.core.expr.Expr
+        The wave speed :math:`c_m`.
+    damping : float or ufl.core.expr.Expr
+        The damping coefficient :math:`b_m` of the fractional term.
+    alpha : float
+        The order :math:`\alpha_m` of the Caputo derivative, with
+        :math:`0 < \alpha_m < 1`.
+
+    Notes
+    -----
+    The class checks no value. :class:`~yonderdrake.applications.CaputoWismerModel`
+    and :class:`~yonderdrake.applications.CaputoWismerStepper` raise
+    ``ValueError`` for an ``alpha`` outside the open interval :math:`(0, 1)`.
+    """
 
     indicator: Any
     density: Any
@@ -83,7 +159,51 @@ class CaputoWismerMaterial:
 
 
 class SensorArray:
-    """Gaussian volume sensors with a matching discrete adjoint."""
+    r"""Hold Gaussian sensors on a scalar ``CG`` space in 2D or 3D.
+
+    Sensor :math:`i` records the integral of a field against the kernel
+    :math:`k_i(x) = c_i \exp(-|x - x_i|^2 / (2 w^2))` with the centre
+    :math:`x_i` and the width :math:`w`. The constant :math:`c_i` gives the
+    kernel the integral one. :doc:`/examples/caputo-wismer-imaging` shows the
+    layouts.
+
+    Parameters
+    ----------
+    space : firedrake.FunctionSpace
+        The space of the fields that the sensors sample.
+    locations : numpy.ndarray
+        The sensor centres, an array of shape ``(num_sensors, dimension)`` with
+        at least one row.
+    width : float
+        The width :math:`w` of every kernel, finite and positive.
+
+    Attributes
+    ----------
+    space : firedrake.FunctionSpace
+        The argument ``space``.
+    locations : numpy.ndarray
+        A read-only copy of the sensor centres.
+    width : float
+        The width of every kernel.
+    dimension : int
+        The dimension of the mesh, 2 or 3.
+
+    Raises
+    ------
+    RuntimeError
+        If Firedrake is not installed.
+    NotImplementedError
+        If ``space`` is not a scalar ``CG`` space, or if the mesh is neither 2D
+        nor 3D.
+    TypeError
+        If ``width`` is not a real number.
+    ValueError
+        If ``locations`` does not have the stated shape or holds a value that
+        is not finite, or if ``width`` is not finite and positive.
+    ValueError
+        If the kernel of a sensor has the integral zero on the mesh. A sensor
+        far outside the mesh is an example.
+    """
 
     def __init__(
         self,
@@ -187,7 +307,36 @@ class SensorArray:
         width: float,
         center: Sequence[float] = (0.0, 0.0),
     ) -> SensorArray:
-        """Construct a two-dimensional circular sensor array."""
+        """Build a sensor array on a circle in 2D.
+
+        :func:`~yonderdrake.applications.ring_sensor_locations` places the
+        centres.
+
+        Parameters
+        ----------
+        space : firedrake.FunctionSpace
+            The space of the fields that the sensors sample.
+        num_sensors : int
+            The number of sensors, at least 1.
+        radius : float
+            The radius of the circle, finite and positive.
+        width : float
+            The width of every kernel, finite and positive.
+        center : sequence of float, optional
+            The centre of the circle. The default is the origin.
+
+        Returns
+        -------
+        ~yonderdrake.applications.SensorArray
+            The sensor array.
+
+        Raises
+        ------
+        TypeError, ValueError, NotImplementedError, RuntimeError
+            Under the conditions of
+            :func:`~yonderdrake.applications.ring_sensor_locations` and of the
+            constructor.
+        """
         return cls(
             space,
             ring_sensor_locations(
@@ -208,7 +357,36 @@ class SensorArray:
         width: float,
         center: Sequence[float] = (0.0, 0.0, 0.0),
     ) -> SensorArray:
-        """Construct a three-dimensional spherical sensor array."""
+        """Build a sensor array on a sphere in 3D.
+
+        :func:`~yonderdrake.applications.sphere_sensor_locations` places the
+        centres.
+
+        Parameters
+        ----------
+        space : firedrake.FunctionSpace
+            The space of the fields that the sensors sample.
+        num_sensors : int
+            The number of sensors, at least 1.
+        radius : float
+            The radius of the sphere, finite and positive.
+        width : float
+            The width of every kernel, finite and positive.
+        center : sequence of float, optional
+            The centre of the sphere. The default is the origin.
+
+        Returns
+        -------
+        ~yonderdrake.applications.SensorArray
+            The sensor array.
+
+        Raises
+        ------
+        TypeError, ValueError, NotImplementedError, RuntimeError
+            Under the conditions of
+            :func:`~yonderdrake.applications.sphere_sensor_locations` and of the
+            constructor.
+        """
         return cls(
             space,
             sphere_sensor_locations(
@@ -221,10 +399,28 @@ class SensorArray:
 
     @property
     def num_sensors(self) -> int:
+        """The number of sensors."""
         return int(self.locations.shape[0])
 
     def sample(self, field: Any) -> np.ndarray:
-        """Return the spatially averaged value recorded by every sensor."""
+        """Return the value that each sensor records for a field.
+
+        Parameters
+        ----------
+        field : firedrake.Function
+            A field on ``space``.
+
+        Returns
+        -------
+        numpy.ndarray
+            An array of shape ``(num_sensors,)``. Entry :math:`i` is the integral
+            of the field against the kernel of sensor :math:`i`.
+
+        Raises
+        ------
+        ValueError
+            If ``field`` is on another space.
+        """
         if field.function_space() != self.space:
             raise ValueError("field must belong to the sensor function space")
         local_values = self._row_values @ np.asarray(
@@ -242,7 +438,31 @@ class SensorArray:
         *,
         out: Any = None,
     ) -> Any:
-        """Map sensor values back to their normalized spatial kernels."""
+        r"""Return the combination of the sensor kernels with the given weights.
+
+        The result is the :math:`L^2` adjoint of :meth:`sample`: the field
+        :math:`\sum_i v_i k_i` for the values :math:`v_i`.
+
+        Parameters
+        ----------
+        values : numpy.ndarray
+            One finite value for each sensor, an array of shape
+            ``(num_sensors,)``.
+        out : firedrake.Function, optional
+            A field on ``space`` that receives the result.
+
+        Returns
+        -------
+        firedrake.Function
+            ``out`` when given. Otherwise a field that the sensor array owns: the
+            next call without ``out`` overwrites it.
+
+        Raises
+        ------
+        ValueError
+            If ``values`` does not have the stated shape or holds a value that is
+            not finite, or if ``out`` is on another space.
+        """
         coefficients = np.asarray(values, dtype=np.float64)
         if coefficients.shape != (self.num_sensors,):
             raise ValueError(f"values must have shape ({self.num_sensors},)")
@@ -260,7 +480,28 @@ class SensorArray:
         *,
         out: Any = None,
     ) -> Any:
-        """Apply the exact coefficient-space transpose of ``sample``."""
+        """Apply the transpose of :meth:`sample` on the coefficient vectors.
+
+        Parameters
+        ----------
+        values : numpy.ndarray
+            One finite value for each sensor, an array of shape
+            ``(num_sensors,)``.
+        out : firedrake.Cofunction, optional
+            A cofunction on the dual of ``space`` that receives the result.
+
+        Returns
+        -------
+        firedrake.Cofunction
+            ``out`` when given, and a new cofunction otherwise. Its pairing with a
+            field equals the dot product of ``values`` with ``sample(field)``.
+
+        Raises
+        ------
+        ValueError
+            If ``values`` does not have the stated shape or holds a value that is
+            not finite, or if ``out`` is on another space.
+        """
         coefficients = np.asarray(values, dtype=np.float64)
         if coefficients.shape != (self.num_sensors,):
             raise ValueError(f"values must have shape ({self.num_sensors},)")

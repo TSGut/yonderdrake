@@ -9,7 +9,7 @@ $$
 \qquad \lambda>0.
 $$
 
-It is nonlocal in $u$, but a single internal state carries its complete
+The operator is nonlocal in $u$, and one internal state carries its complete
 history:
 
 $$
@@ -17,9 +17,10 @@ z'(t)+\lambda z(t)=u'(t),\qquad z(t_0)=0,\qquad
 \mathcal E_\lambda u=z .
 $$
 
-This is one mode of the
-{ref}`diffusive representation <diffusive-representations>` used on its own.
-Its bounded kernel decays on one timescale and does not follow a power law.
+This state is one memory mode of a
+{ref}`diffusive representation <diffusive-representations>`, used on its own.
+The kernel is bounded, decays on one timescale and does not follow a power
+law.
 
 ## Exactness
 
@@ -32,17 +33,16 @@ z_{n+1}=e^{-\lambda h}z_n
 $$
 
 The default `Recurrence()` uses the quadratic interpolant from
-{ref}`time-stepping` and is exact in the same sense. The operator therefore
-costs one stored field per marker and contributes no quadrature error of its
-own. Unlike the fractional representations, there is
-no mode count to refine.
+{ref}`time-stepping` and integrates that interpolant exactly too. The stepper
+stores one field for each marker. The operator has no quadrature error and no
+mode count to refine.
 
 ## Caputo-Fabrizio
 
-`CaputoFabrizioOperator(u, alpha, normalization=1.0)` supplies the
+`CaputoFabrizioOperator(u, alpha, normalization=1.0)` is the
 parameterization proposed by
-[Caputo and Fabrizio (2015)](https://www.naturalspublishing.com/download.asp?ArtcID=8820), which is
-exactly a rescaled exponential memory:
+[Caputo and Fabrizio (2015)](https://www.naturalspublishing.com/download.asp?ArtcID=8820). It is
+a rescaled exponential memory:
 
 $$
 {}^{CF}D^\alpha u(t)
@@ -51,37 +51,40 @@ $$
 =\frac{B(\alpha)}{1-\alpha}\,\mathcal E_{\alpha/(1-\alpha)}u(t),
 $$
 
-for $0<\alpha<1$ and positive normalization $B(\alpha)$. Yonderdrake builds it
-directly from the marker above.
+for $0<\alpha<1$. The argument `normalization` is the positive constant
+$B(\alpha)$. Yonderdrake builds the operator from the `ExponentialMemory`
+marker, so it has no quadrature error either.
 
-Its rational transfer function is a one-pole high-pass filter. See
-[Ortigueira and Machado (2018)](https://doi.org/10.1016/j.cnsns.2017.12.001).
-Power-law kernels use the representations described under
-{ref}`Caputo and Riemann-Liouville derivatives <time-derivatives>` and are
-selected with `CaputoDerivative`. No refinement turns the exponential model
-into a power-law kernel.
+The transfer function of this operator is a one-pole high-pass filter
+([Ortigueira and Machado (2018)](https://doi.org/10.1016/j.cnsns.2017.12.001)).
+No refinement turns the exponential model into a power-law kernel. Use
+`CaputoDerivative` for a power-law kernel ({ref}`time-derivatives`).
 
 ## Stepping
 
-Exponential-memory markers need no representation, so pass `None`:
+Exponential-memory markers need no representation. Pass `None`, as
+`demos/fractional_time/exponential_memory.py` does:
 
-```python
-from yonderdrake import ExponentialMemory, TimeMemoryStepper
-
-F = (fd.inner(ExponentialMemory(u, 1.7), v) - fd.inner(source, v)) * fd.dx
-stepper = TimeMemoryStepper(F, None, t, dt, u)
+```{literalinclude} ../../../demos/fractional_time/exponential_memory.py
+:language: python
+:start-at: "residual = (inner(ExponentialMemory"
+:end-at: "stepper = TimeMemoryStepper"
+:dedent: 4
 ```
 
-Mixing with fractional markers and the supported formulations are listed in
-{doc}`../api`. A worked example is in {doc}`../examples/exponential-memory`.
+{doc}`../examples/exponential-memory` explains the complete script.
+
+A residual can mix exponential-memory markers with fractional markers. Pass a
+positive-rate diffusive representation for the fractional markers in that
+case. The direct methods and `SineDiffusive` reject such a residual
+({ref}`supported-combinations`).
 
 :::{warning}
-The operator is zero at $t=t_0$, so construction emits an
-`ExponentialMemoryCompatibilityWarning`. An equation using it as the leading
-time operator requires the remaining residual and the initial data to satisfy
-the corresponding compatibility condition. Check that before setting
-`warn_initial_compatibility=False`. That restriction on admissible initial
-data, and the wider question of whether to model with nonsingular kernels at
-all, are discussed in
-[Diethelm, Garrappa, Giusti, and Stynes (2020)](https://doi.org/10.1515/fca-2020-0032).
+If the operator is the leading time operator of the equation, check the
+initial data before you set `warn_initial_compatibility=False`. The operator
+is zero at $t=t_0$, so the rest of the residual must vanish for the initial
+data. Construction emits `ExponentialMemoryCompatibilityWarning` as a
+reminder.
+[Diethelm, Garrappa, Giusti, and Stynes (2020)](https://doi.org/10.1515/fca-2020-0032)
+discuss this restriction and the modelling with nonsingular kernels.
 :::

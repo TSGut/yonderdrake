@@ -99,6 +99,7 @@ def main() -> None:
         CaputoWismerModel,
         CaputoWismerPML,
         SensorArray,
+        reconstruct_initial_pressure,
         time_reverse_sensor_data,
     )
 
@@ -196,7 +197,11 @@ def main() -> None:
         max(1, round(0.55 * num_steps)),
     )
     images = {
-        "Exact adjoint": model.adjoint(args.dt * data),
+        "Exact adjoint": reconstruct_initial_pressure(
+            model,
+            data,
+            method="adjoint",
+        ),
         "Lossless time reversal": time_reverse_sensor_data(
             model,
             data,

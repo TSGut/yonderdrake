@@ -223,7 +223,24 @@ def _uniform_width(times: list[float]) -> float | None:
 
 
 class FullHistoryStepper(StepperLifecycle):
-    """Advance time-derivative markers with direct linear history."""
+    """Advance ``u`` with the L1 method on the stored history.
+
+    :func:`~yonderdrake.TimeMemoryStepper` returns this class for
+    :class:`~yonderdrake.FullHistory`.
+    Construct it with :func:`~yonderdrake.TimeMemoryStepper`, which documents
+    the arguments. The stepper stores the increment of ``u`` of every accepted step.
+
+    Attributes
+    ----------
+    F, representation, t, dt, u, bcs
+        The arguments of :func:`~yonderdrake.TimeMemoryStepper`.
+    formulation : None
+        A direct method has no formulation.
+    alphas : tuple of float
+        The order of each marker.
+    alpha : float or tuple of float
+        The order of the marker. With several markers, the value of ``alphas``.
+    """
 
     def __init__(
         self,
@@ -264,7 +281,8 @@ class FullHistoryStepper(StepperLifecycle):
         element = u.function_space().ufl_element()
         if element.family() not in _CONTINUOUS_LAGRANGE:
             raise NotImplementedError(
-                "FullHistory stepping supports continuous Lagrange spaces only"
+                f"{type(representation).__name__} stepping supports "
+                "continuous Lagrange spaces only"
             )
 
         self._fd = fd
@@ -456,7 +474,36 @@ class FullHistoryStepper(StepperLifecycle):
         return target
 
     def advance(self) -> None:
-        """Solve for the next state and append its full-history increment."""
+        """Solve for ``u`` at the end of the step and store its increment.
+
+        The step starts at the current value of ``t`` and has the length of the
+        current value of ``dt``. The method leaves ``t`` unchanged. Assign
+        ``t + dt`` to ``t`` after the call.
+
+        Raises
+        ------
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. The expected
+            time is the end of the last accepted step, or the initial time before
+            the first step.
+        RuntimeError
+            If the ``alpha`` of a marker changed after construction.
+        TypeError
+            If ``dt`` is not a real number.
+        ValueError
+            If ``t`` is not finite, or if ``dt`` is not finite and positive.
+        ValueError
+            If ``t + dt`` is not a finite number above ``t``.
+        ValueError
+            For a method with a uniform timestep, if ``dt`` differs from the
+            first step.
+
+        Notes
+        -----
+        When the nonlinear solve fails, the method restores ``u`` and keeps the
+        memory of the last accepted step. It then raises the exception of the
+        solver again. ``solver_stats()['failures']`` counts these calls.
+        """
         if self._read_alphas() != self.alphas:
             raise RuntimeError(
                 "changing alpha after construction is unsupported; rebuild the stepper"
@@ -488,7 +535,7 @@ class FullHistoryStepper(StepperLifecycle):
 
     @property
     def history(self) -> tuple[Any, ...]:
-        """Return defensive copies of committed solution increments."""
+        """Copies of the stored increments of ``u``, one for each accepted step."""
         increments = []
         for index in range(self._history_count):
             increment = self._fd.Function(
@@ -503,9 +550,35 @@ class FullHistoryStepper(StepperLifecycle):
 
     @property
     def transformed_residual(self) -> Any:
+        """The UFL residual in ``u`` that the stepper gives to Firedrake.
+
+        Each marker is replaced by its discrete formula for the step.
+        """
         return self._transformed_residual
 
     def solver_stats(self) -> dict[str, Any]:
+        """Return the counters and the storage figures of the stepper.
+
+        Returns
+        -------
+        dict
+            A new dictionary with these keys:
+
+            ``'solves'``
+                The number of accepted steps.
+            ``'failures'``
+                The number of ``advance()`` calls whose nonlinear solve failed.
+            ``'nonlinear_iterations'``, ``'linear_iterations'``
+                The iteration totals of the accepted steps.
+            ``'num_fractional_terms'``
+                The number of markers in the residual.
+            ``'history_steps'``
+                The number of accepted steps in the stored history.
+            ``'stored_history_fields'``
+                The number of stored arrays that have the size of ``u``.
+            ``'last_step_size'``
+                The ``dt`` of the last step, or ``None`` before the first step.
+        """
         return {
             "solves": self._solve_count,
             "failures": self._failure_count,
@@ -518,6 +591,25 @@ class FullHistoryStepper(StepperLifecycle):
         }
 
     def reset(self, u0: Any, t0: Any = None) -> None:
+        """Start a new run from a new initial state.
+
+        The method assigns ``u0`` to ``u`` and discards the stored history. The
+        current time becomes the lower limit of every marker. The counters of
+        :meth:`solver_stats` return to zero.
+
+        Parameters
+        ----------
+        u0 : firedrake.Function or float
+            The new initial state, a value that ``u.assign`` accepts.
+        t0 : float, optional
+            The new initial time. The method assigns it to ``t``. When omitted,
+            the current value of ``t`` is the initial time.
+
+        Raises
+        ------
+        TypeError
+            If ``t0`` is given and ``t`` is not a :class:`~firedrake.constant.Constant`.
+        """
         if t0 is not None:
             self._require_assignable_time("t")
         self.u.assign(u0)
@@ -560,6 +652,24 @@ class FullHistoryStepper(StepperLifecycle):
         return payload
 
     def checkpoint_state(self) -> dict[str, Any]:
+        """Return the state of the stepper as a dictionary.
+
+        The dictionary holds the settings of the stepper, ``t``, ``dt`` and the
+        counters. It also holds the values of ``u`` and of the memory that this MPI
+        rank owns. :meth:`restore_checkpoint` restores it. Use
+        :meth:`save_checkpoint` to write a file (:doc:`/examples/checkpointing`).
+
+        Returns
+        -------
+        dict
+            A new dictionary of numbers, strings, lists and tuples.
+
+        Raises
+        ------
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. Assign
+            ``t + dt`` to ``t`` after ``advance()`` before the call.
+        """
         payload = self._checkpoint_metadata()
         payload.update(
             {
@@ -585,6 +695,29 @@ class FullHistoryStepper(StepperLifecycle):
         return fields
 
     def save_checkpoint(self, checkpoint: Any, *, name: str = "state") -> None:
+        """Save the state of the stepper in a Firedrake checkpoint file.
+
+        The file stores ``u``, the memory, ``t``, ``dt``, the counters and the
+        settings of the stepper (:doc:`/examples/checkpointing`). Call the method
+        on all MPI ranks.
+
+        Parameters
+        ----------
+        checkpoint : firedrake.CheckpointFile
+            A file that is open for writing on the communicator of the mesh.
+        name : str, default 'state'
+            The name of the state in the file. It starts with a letter and holds
+            letters, digits and underscores only.
+
+        Raises
+        ------
+        ValueError
+            If ``name`` is not a valid name, or if the file already holds a state
+            with this name.
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. Assign
+            ``t + dt`` to ``t`` after ``advance()`` before the call.
+        """
         save_checkpoint_file(
             checkpoint,
             name=name,
@@ -593,6 +726,31 @@ class FullHistoryStepper(StepperLifecycle):
         )
 
     def load_checkpoint(self, checkpoint: Any, *, name: str = "state") -> None:
+        """Load a state that :meth:`save_checkpoint` wrote.
+
+        Build the stepper on the mesh that ``checkpoint.load_mesh`` returns, with
+        the residual and the settings of the saved stepper
+        (:doc:`/examples/checkpointing`). The method assigns the stored time and
+        timestep to ``t`` and ``dt``. Call it on all MPI ranks.
+
+        Parameters
+        ----------
+        checkpoint : firedrake.CheckpointFile
+            A file that is open for reading.
+        name : str, default 'state'
+            The name of the state in the file.
+
+        Raises
+        ------
+        TypeError
+            If ``t`` or ``dt`` is not a :class:`~firedrake.constant.Constant`.
+        ValueError
+            If ``name`` is not a valid name, or if the file holds no state with
+            this name.
+        ValueError
+            If the state does not match the stepper. :meth:`restore_checkpoint`
+            lists the conditions. The stepper stays unchanged.
+        """
         metadata, _ = inspect_checkpoint_file(checkpoint, name=name)
         try:
             history_count = int(metadata["history_count"])
@@ -625,6 +783,31 @@ class FullHistoryStepper(StepperLifecycle):
         """
 
     def restore_checkpoint(self, state: dict[str, Any]) -> None:
+        """Restore a state that :meth:`checkpoint_state` returned.
+
+        The method assigns the stored time and timestep to ``t`` and ``dt``. The
+        next ``advance()`` builds a new nonlinear solver.
+
+        Parameters
+        ----------
+        state : dict
+            The dictionary from ``checkpoint_state()`` of a stepper with the same
+            markers, representation and formulation, on the same mesh partition.
+
+        Raises
+        ------
+        TypeError
+            If ``t`` or ``dt`` is not a :class:`~firedrake.constant.Constant`.
+        ValueError
+            If the markers, the values of ``alpha``, the
+            representation or the formulation of the state differ from the stepper.
+        ValueError
+            If a stored array does not have the local size of its field, or if a
+            stored value is not finite.
+        ValueError
+            For a method with a uniform timestep, if the stored steps are not
+            uniform.
+        """
         self._require_assignable_time("t", "dt")
         representations = validate_stepper_metadata(
             state,
@@ -748,7 +931,14 @@ class FullHistoryStepper(StepperLifecycle):
 
 
 class LubichCQStepper(FullHistoryStepper):
-    """Advance a uniform-grid Lubich BDF convolution quadrature."""
+    """Advance ``u`` with Lubich convolution quadrature.
+
+    :func:`~yonderdrake.TimeMemoryStepper` returns this class for
+    :class:`~yonderdrake.LubichCQ`. The class has the attributes and the
+    methods of :class:`~yonderdrake.time.full_history.FullHistoryStepper`. It
+    requires a uniform timestep: ``advance()`` raises :class:`ValueError` when
+    ``dt`` differs from the first step.
+    """
 
     representation: LubichCQ
 
@@ -818,6 +1008,23 @@ class LubichCQStepper(FullHistoryStepper):
         return target
 
     def solver_stats(self) -> dict[str, Any]:
+        """Return the counters and the storage figures of the stepper.
+
+        Returns
+        -------
+        dict
+            The keys of :meth:`FullHistoryStepper.solver_stats
+            <yonderdrake.time.full_history.FullHistoryStepper.solver_stats>` and
+            these keys:
+
+            ``'history_method'``
+                The ``order`` of the method, ``'bdf1'`` or ``'bdf2'``.
+            ``'num_starting_corrections'``
+                The ``num_corrections`` of the method.
+            ``'work_class'``, ``'storage_class'``
+                The growth of the work and of the storage with the step count
+                :math:`N`, as text.
+        """
         stats = super().solver_stats()
         stats.update(
             {
@@ -843,7 +1050,21 @@ class LubichCQStepper(FullHistoryStepper):
 
 
 class AlikhanovL21SigmaStepper(FullHistoryStepper):
-    """Advance Alikhanov's L2-1-sigma formula at its offset time."""
+    r"""Advance ``u`` with Alikhanov's L2-1\ :math:`\sigma` formula.
+
+    :func:`~yonderdrake.TimeMemoryStepper` returns this class for
+    :class:`~yonderdrake.AlikhanovL21Sigma`. The class has the attributes and
+    the methods of :class:`~yonderdrake.time.full_history.FullHistoryStepper`,
+    with these differences:
+
+    - The stepper evaluates the residual at :math:`t + \sigma\,dt`, with
+      :math:`\sigma = 1 - \alpha/2`. ``advance()`` still leaves ``u`` at
+      :math:`t + dt`.
+    - The class requires a uniform timestep: ``advance()`` raises
+      :class:`ValueError` when ``dt`` differs from the first step.
+    - The class accepts :func:`~yonderdrake.CaputoDerivative` markers of one
+      order only.
+    """
 
     representation: AlikhanovL21Sigma
 
@@ -906,6 +1127,23 @@ class AlikhanovL21SigmaStepper(FullHistoryStepper):
         }
 
     def solver_stats(self) -> dict[str, Any]:
+        r"""Return the counters and the storage figures of the stepper.
+
+        Returns
+        -------
+        dict
+            The keys of :meth:`FullHistoryStepper.solver_stats
+            <yonderdrake.time.full_history.FullHistoryStepper.solver_stats>` and
+            these keys:
+
+            ``'history_method'``
+                The text ``'L2-1-sigma'``.
+            ``'evaluation_offset'``
+                The value of :math:`\sigma`.
+            ``'work_class'``, ``'storage_class'``
+                The growth of the work and of the storage with the step count
+                :math:`N`, as text.
+        """
         stats = super().solver_stats()
         stats.update(
             {

@@ -19,6 +19,7 @@ extensions = [
     "sphinx.ext.autosummary",
     "sphinx.ext.intersphinx",
     "sphinx.ext.mathjax",
+    "sphinx.ext.napoleon",
     "sphinx.ext.viewcode",
     "sphinx_copybutton",
 ]
@@ -38,6 +39,27 @@ myst_heading_anchors = 3
 
 autodoc_member_order = "bysource"
 autodoc_typehints = "description"
+# A type from an annotation appears only next to a documented parameter.
+autodoc_typehints_description_target = "documented"
+# The docstrings use numpydoc sections only.
+napoleon_google_docstring = False
+napoleon_numpy_docstring = True
+# Parse "float, default 1.0" and "{'a', 'b'}" in the type of a parameter.
+napoleon_preprocess_types = True
+# The docstrings name Firedrake objects as a user imports them. The Firedrake
+# inventory lists them under their defining modules.
+napoleon_type_aliases = {
+    "firedrake.CheckpointFile": "~firedrake.checkpointing.CheckpointFile",
+    "firedrake.Cofunction": "~firedrake.cofunction.Cofunction",
+    "firedrake.Constant": "~firedrake.constant.Constant",
+    "firedrake.DirichletBC": "~firedrake.bcs.DirichletBC",
+    "firedrake.Function": "~firedrake.function.Function",
+    "firedrake.FunctionSpace": (
+        ":class:`FunctionSpace <firedrake.functionspaceimpl.WithGeometry>`"
+    ),
+    "mapping": ":term:`mapping`",
+    "sequence": ":term:`sequence`",
+}
 autosummary_generate = True
 
 intersphinx_mapping = {

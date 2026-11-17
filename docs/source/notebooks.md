@@ -6,12 +6,12 @@ a time, with plots along the way.
 | Notebook | What it builds |
 | --- | --- |
 | [01-time-fractional-diffusion.ipynb](https://github.com/TSGut/yonderdrake/blob/main/notebooks/01-time-fractional-diffusion.ipynb) | Graded mesh, a Mittag-Leffler warm-up, the 2D Caputo problem, a manufactured solution, separating mode and timestep error, and graded timesteps |
-| [02-spectral-fractional-laplacian.ipynb](https://github.com/TSGut/yonderdrake/blob/main/notebooks/02-spectral-fractional-laplacian.ipynb) | The spectral operator on a known eigenfunction, the sinc quadrature knob and its discretization floor, solving $(-\Delta_D)^s u=1$, why grading pays, and coupling back to a Caputo derivative |
+| [02-spectral-fractional-laplacian.ipynb](https://github.com/TSGut/yonderdrake/blob/main/notebooks/02-spectral-fractional-laplacian.ipynb) | The spectral operator on a known eigenfunction, the sinc quadrature control and its discretization floor, solving $(-\Delta_D)^s u=1$, the gain from mesh grading, and coupling to a Caputo derivative |
 
-Run them in an activated Firedrake environment with `jupyter` installed.
-Beyond Yonderdrake itself, they need only `matplotlib` and `mpmath`. They are stored without outputs, so every
-figure is produced by the run in front of you.
+Run them in an activated Firedrake environment with `jupyter` installed. They
+also need `matplotlib` and `mpmath`. The repository stores them without
+outputs, so each run produces its own figures.
 
-A Jupyter kernel is a single process, so the notebooks run serially however the
-environment was launched. For larger problems, use `mpiexec -n N python your_script.py`, as in `demos/`.
-Driving MPI from Jupyter via `ipyparallel` is currently untested.
+A Jupyter kernel is a single process, so the notebooks run in serial. For a
+larger problem, run a script under MPI ({doc}`examples/solvers-and-mpi`). MPI
+from Jupyter through `ipyparallel` is untested.

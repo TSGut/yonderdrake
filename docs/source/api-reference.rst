@@ -1,8 +1,7 @@
 Detailed API reference
 ======================
 
-This page is generated from Yonderdrake's public Python objects. The concise
-support tables and method-selection guidance remain in :doc:`api`.
+This page is generated from Yonderdrake's public Python objects.
 
 Time-memory operators
 ---------------------
@@ -24,16 +23,19 @@ Representations
 ~~~~~~~~~~~~~~~
 
 .. autoclass:: yonderdrake.BirkSong
-   :members:
+   :members: spectrum, describe
+   :inherited-members:
 
 .. autoclass:: yonderdrake.Cayley
-   :members: power
+   :members: power, spectrum, describe
+   :inherited-members:
 
 .. autoclass:: yonderdrake.Jacobi
-   :members: sigma, rho
+   :members: sigma, rho, spectrum, describe
 
 .. autoclass:: yonderdrake.Diethelm2008
-   :members:
+   :members: spectrum, describe
+   :inherited-members:
 
 .. autoclass:: yonderdrake.SumOfExponentials
    :members:
@@ -59,6 +61,17 @@ Representations
 .. autoclass:: yonderdrake.FastObliviousCQ
    :members:
 
+Spectra
+~~~~~~~
+
+The ``spectrum`` method of a representation returns one of these objects.
+
+.. autoclass:: yonderdrake.time.representations.core.DiffusiveSpectrum
+
+.. autoclass:: yonderdrake.time.representations.core.OscillatorSpectrum
+
+.. autoclass:: yonderdrake.time.representations.core.ComplexContourSpectrum
+
 Formulations and steppers
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -79,6 +92,43 @@ Formulations and steppers
 
 .. autoclass:: yonderdrake.StartingCorrectionAdvisoryWarning
 
+.. _stepper-objects:
+
+Stepper objects
+~~~~~~~~~~~~~~~
+
+:func:`~yonderdrake.TimeMemoryStepper` returns an object of one of the
+classes below. Every class has the methods ``advance``, ``reset``,
+``solver_stats``, ``invalidate_jacobian``, ``checkpoint_state``,
+``restore_checkpoint``, ``save_checkpoint`` and ``load_checkpoint``. Every
+class has the properties ``history`` and ``transformed_residual``.
+
+.. autoclass:: yonderdrake.time.stepper._ModalStepper()
+   :members: advance, reset, history, term_histories, oscillator_velocities,
+             term_oscillator_velocities, transformed_residual, solver_stats,
+             invalidate_jacobian, checkpoint_state, restore_checkpoint,
+             save_checkpoint, load_checkpoint
+
+.. autoclass:: yonderdrake.time.auxiliary_ode.AuxiliaryODEStepper()
+   :members: advance, reset, history, transformed_residual, mode_residuals,
+             appctx, solver_stats, invalidate_jacobian, checkpoint_state,
+             restore_checkpoint, save_checkpoint, load_checkpoint
+
+.. autoclass:: yonderdrake.time.full_history.FullHistoryStepper()
+   :members: advance, reset, history, transformed_residual, solver_stats,
+             invalidate_jacobian, checkpoint_state, restore_checkpoint,
+             save_checkpoint, load_checkpoint
+
+.. autoclass:: yonderdrake.time.full_history.LubichCQStepper()
+   :members: solver_stats
+
+.. autoclass:: yonderdrake.time.full_history.AlikhanovL21SigmaStepper()
+   :members: solver_stats
+
+.. autoclass:: yonderdrake.time.fast_cq.FastObliviousCQStepper()
+   :members: advance, reset, history, solver_stats, checkpoint_state,
+             restore_checkpoint, save_checkpoint, load_checkpoint
+
 Spatial operators
 -----------------
 
@@ -87,6 +137,22 @@ Spatial operators
 .. autofunction:: yonderdrake.RieszFractionalLaplacian
 
 .. autofunction:: yonderdrake.PeriodicFractionalLaplacian
+
+.. _spatial-operator-objects:
+
+Operator objects
+~~~~~~~~~~~~~~~~
+
+Each constructor above returns an object of one of the classes below.
+
+.. autoclass:: yonderdrake.spectral._external.SpectralExternalOperator()
+   :members: diagnostics, invalidate_cache
+
+.. autoclass:: yonderdrake.riesz._external.RieszExternalOperator()
+   :members: diagnostics, invalidate_cache
+
+.. autoclass:: yonderdrake.periodic._external.PeriodicExternalOperator()
+   :members: diagnostics, invalidate_cache
 
 Caputo-Wismer applications
 ---------------------------
@@ -131,5 +197,7 @@ Caputo-Wismer applications
    :members:
 
 .. autofunction:: yonderdrake.applications.reconstruct_initial_pressure
+
+.. autoclass:: yonderdrake.applications.ReconstructionConvergenceWarning
 
 .. autofunction:: yonderdrake.applications.time_reverse_sensor_data

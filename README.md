@@ -22,11 +22,10 @@
 > **Alpha software:** Yonderdrake has been broadly tested, but bugs and missing
 > features may remain. Please [report them as issues](https://github.com/TSGut/yonderdrake/issues).
 
-Yonderdrake adds various fractional time derivatives, fading-memory operators,
-and spatial fractional Laplacians directly to
-[UFL](https://docs.fenicsproject.org/ufl/main/) forms solved with
-[Firedrake](https://www.firedrakeproject.org/). Time- and space-nonlocal
-operators can also be combined in the same equation.
+Yonderdrake adds fractional time derivatives, exponential memory, and
+fractional Laplacians to [UFL](https://docs.fenicsproject.org/ufl/main/) forms
+solved with [Firedrake](https://www.firedrakeproject.org/). One residual can
+contain a memory operator and a fractional Laplacian.
 
 The eventual goal is to gather all FEM-compatible methods for fractional differential
 equations in one place, so that comparing or switching between them does not
@@ -34,31 +33,19 @@ mean rebuilding the problem each time.
 
 ## Features
 
-- Caputo and initialized Riemann-Liouville time derivatives with full-history stepping, direct convolution quadrature or static memory with $O(m)$ storage.
-- Single-exponential memory, including a
-  labelled Caputo-Fabrizio operator.
-- Spectral (Dirichlet or Neumann), zero-exterior Riesz, and periodic Fourier
-  fractional Laplacians, each with its corresponding boundary or exterior realization.
-  The Riesz operator supports CG1 and CG2 on triangular 2D and tetrahedral 3D
-  meshes.
-- Direct 2D and 3D Caputo-Wismer wave support for power-law attenuation, with
-  heterogeneous density, volume and boundary sources, impedance boundaries,
-  PML, user-defined sensor arrays, exact adjoints, time reversal, and
-  regularized inverse reconstruction.
-- Variable steps, MPI, PETSc options, and checkpoint/restart.
-- Spatial fractional operators combined with
-  [Irksome](https://www.firedrakeproject.org/Irksome/index.html) for classical
-  time integration.
+The documentation lists the
+[supported operators and methods](https://timon.gutleb.com/yonderdrake/#what-it-supports).
 
 ## Examples
 
-The demo scripts live in this repository rather than the installed package, so
-clone it to run them yourself.
+The demo scripts are in this repository, not in the installed package. Clone
+the repository to run them.
 
 ### Fractional time
 
-Three sources in a BrainWeb anatomical head with material-dependent
-Caputo-Wismer damping:
+Three sources in a BrainWeb anatomical head, with Caputo-Wismer-Kelvin damping
+that depends on the material. The panels show the layered field, the
+homogenized field, and their difference:
 
 <p align="center">
   <img src="./demos/demo-output/caputo-wismer-brainweb-sources-readme.gif"
@@ -66,10 +53,9 @@ Caputo-Wismer damping:
        width="900">
 </p>
 
-Recovering a vessel-shaped initial pressure from measurements around a
-realistic head. The first two panels compare the true source with its
-reconstruction. The third shows the pressure recorded by the sensor
-array:
+A vessel-shaped initial pressure in a BrainWeb head, reconstructed from the
+pressure at 128 exterior sensors. The panels show the true source, the
+reconstruction, and the recorded pressure:
 
 <p align="center">
   <img src="./demos/demo-output/caputo-wismer-brainweb-imaging-readme.png"
@@ -79,7 +65,7 @@ array:
 
 ### Fractional space
 
-Classical, spectral-fractional, and Riesz heat flow on a Koch snowflake:
+Classical, spectral fractional, and Riesz heat flow on a Koch snowflake:
 
 <p align="center">
   <img src="./demos/demo-output/fractional-heat-koch-snowflake.gif"
@@ -88,9 +74,9 @@ Classical, spectral-fractional, and Riesz heat flow on a Koch snowflake:
 </p>
 
 See the [guides and examples](https://timon.gutleb.com/yonderdrake/#guides-and-examples)
-for small, reproducible problems and the
+for small problems and the
 [demo gallery](https://timon.gutleb.com/yonderdrake/gallery/index.html) for the
-full applications.
+larger applications.
 
 ## Installation
 
@@ -117,8 +103,8 @@ Start with the [quickstart](https://timon.gutleb.com/yonderdrake/quickstart.html
 then the [guides and examples](https://timon.gutleb.com/yonderdrake/#guides-and-examples).
 The [mathematics and methods](https://timon.gutleb.com/yonderdrake/#mathematics-and-methods)
 summarize the supported algorithms and the papers behind them. The
-[API reference](https://timon.gutleb.com/yonderdrake/api.html) gives exact
-signatures and restrictions.
+[API reference](https://timon.gutleb.com/yonderdrake/api-reference.html) gives
+the signatures.
 
 ## Contributing
 
@@ -129,7 +115,5 @@ code they submit.
 
 ## Logo
 
-The logo nods to the *long memory* of time-fractional operators: a fractional
-derivative still feels the entire history that preceded it. The
-logo dragon is inspired by the
-[Lindwurmbrunnen](https://www.atlasobscura.com/places/lindwurmbrunnen) in Klagenfurt, Austria, drawn in a viridis-like colour scheme.
+The [logo page](https://timon.gutleb.com/yonderdrake/logo.html) describes the
+logo.

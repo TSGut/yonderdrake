@@ -1,10 +1,9 @@
 # Exponential memory and Caputo-Fabrizio
 
-Exponential memory is a bounded-kernel fading-memory operator
-({ref}`exponential-memory`). It needs no representation, so the stepper
-receives `None`.
+Exponential memory has a bounded kernel ({ref}`exponential-memory`). It needs
+no representation, so the stepper receives `None`.
 
-This example solves
+`demos/fractional_time/exponential_memory.py` solves
 
 $$
 \mathcal E_\lambda u(t)=
@@ -14,39 +13,22 @@ $$
 
 whose solution is $u(t)=t$.
 
-```python
-from math import exp
-
-import firedrake as fd
-from yonderdrake import (
-    CaputoFabrizioOperator,
-    ExponentialMemory,
-    TimeMemoryStepper,
-)
-
-mesh = fd.UnitIntervalMesh(1)
-V = fd.FunctionSpace(mesh, "CG", 1)
-u = fd.Function(V)
-v = fd.TestFunction(V)
-t, dt = fd.Constant(0.0), fd.Constant(0.05)
-source = fd.Constant(0.0)
-decay_rate = 1.7
-
-F = (fd.inner(ExponentialMemory(u, decay_rate), v) - fd.inner(source, v)) * fd.dx
-stepper = TimeMemoryStepper(F, None, t, dt, u)
-
-for _ in range(20):
-    target_time = float(t) + float(dt)
-    source.assign((1.0 - exp(-decay_rate * target_time)) / decay_rate)
-    stepper.advance()
-    t.assign(t + dt)
+```{literalinclude} ../../../demos/fractional_time/exponential_memory.py
+:language: python
 ```
 
-The recurrence is exact for this linear history, so the only error left is
-algebraic. Construction warns that the memory starts at zero. Here the initial
-data are compatible.
+The script prints `u(1.00) = 1.000000000000`. The recurrence is exact for a
+solution that is linear in time, so only the algebraic error remains.
+Construction emits `ExponentialMemoryCompatibilityWarning`, because the memory
+starts at zero. The initial data of this problem are compatible with that
+start.
 
-For the parameterization used in the
-[Caputo-Fabrizio](https://www.naturalspublishing.com/download.asp?ArtcID=8820)
-literature, replace the marker with `CaputoFabrizioOperator(u, alpha)`. It
-remains the same single exponential memory mode.
+To use the Caputo-Fabrizio parameterization, replace the marker in
+`exponential_memory.py`:
+
+```python
+residual = (inner(CaputoFabrizioOperator(u, 0.4), v) - inner(source, v)) * dx
+```
+
+Import `CaputoFabrizioOperator` from `yonderdrake`.
+{ref}`exponential-memory` defines the operator.

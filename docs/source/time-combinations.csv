@@ -1,0 +1,13 @@
+Method or representation,Caputo marker,Riemann-Liouville marker,Several orders in one residual,Mixed with `ExponentialMemory`,`AuxiliaryODE` formulation,Vector field,Non-CG space
+`BirkSong`,yes,yes,yes,yes,yes,yes,no
+`Cayley`,yes,yes,yes,yes,yes,yes,no
+`Jacobi`,yes,yes,yes,yes,yes,yes,no
+`Diethelm2008`,yes,yes,yes,yes,yes,yes,no
+`SumOfExponentials`,yes,yes,yes,yes,yes,yes,no
+`Diethelm2022`,yes,yes,yes,yes,yes,yes,no
+`YuanAgrawal`,yes,yes,yes,yes,yes,yes,no
+`SineDiffusive`,yes,yes,yes,no,no,yes,no
+`FullHistory`,yes,yes,yes,no,no,yes,no
+`LubichCQ`,yes,yes,yes,no,no,yes,no
+`AlikhanovL21Sigma`,yes,no,no,no,no,yes,no
+`FastObliviousCQ`,yes,yes,yes,no,no,yes,no

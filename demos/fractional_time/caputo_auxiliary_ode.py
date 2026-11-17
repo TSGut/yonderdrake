@@ -29,6 +29,7 @@ def main() -> None:
     dt = Constant(0.05)
     residual = (inner(CaputoDerivative(u, 0.6), v) + inner(u, v)) * dx
 
+    # [docs-begin solver]
     solver_parameters = {
         "mat_type": "aij",
         "ksp_type": "gmres",
@@ -45,6 +46,8 @@ def main() -> None:
         "fieldsplit_memory_ksp_type": "preonly",
         "fieldsplit_memory_pc_type": "lu",
     }
+    # [docs-end solver]
+    # [docs-begin stepper]
     stepper = TimeMemoryStepper(
         residual,
         BirkSong(num_modes),
@@ -54,6 +57,7 @@ def main() -> None:
         formulation=AuxiliaryODE(scheme="backward_euler"),
         solver_parameters=solver_parameters,
     )
+    # [docs-end stepper]
 
     while float(t) < 0.5 - 0.5 * float(dt):
         stepper.advance()

@@ -32,6 +32,7 @@ def main() -> None:
     test = TestFunction(space)
     time = Constant(0.0)
     dt = Constant(step_size)
+    # [docs-begin problem]
     # The stepper evaluates the residual at t + dt, so the forcing uses t.
     forcing = time ** (1.0 - alpha) / gamma(2.0 - alpha)
     residual = (inner(CaputoDerivative(u, alpha), test) - inner(forcing, test)) * dx
@@ -43,6 +44,7 @@ def main() -> None:
         u,
         formulation=Oscillator(),
     )
+    # [docs-end problem]
 
     while float(time) < final_time - 0.5 * step_size:
         stepper.advance()

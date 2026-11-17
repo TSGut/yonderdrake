@@ -1,4 +1,14 @@
-"""Compare three Wismer-type damping laws on a dragon-shaped domain."""
+"""Damped waves on a dragon-shaped 2D domain with three damping laws.
+
+The script solves ``u_tt - c^2 Delta u - b Delta D u = 0`` with zero Dirichlet
+values three times. ``D`` is the first time derivative in the classical
+Kelvin-Voigt row. ``D`` is a Caputo derivative of order 0.58 or 0.82 in the two
+rows with Caputo's fractional Kelvin-Voigt damping, the model of Wismer.
+
+The fractional rows use ``CaputoWismerStepper`` with ``density=1`` and
+``damping=b/c^2``. The classical row uses the same Newmark update with a
+centred first difference in the damping term.
+"""
 
 from __future__ import annotations
 
@@ -25,13 +35,12 @@ except ImportError:
 add_gallery_path()
 
 from _visual_data import save_plot_csv  # noqa: E402
+from _visual_mpi import gather_p1_animation_data  # noqa: E402
 from _visual_style import (  # noqa: E402
     BLUE,
     CORAL,
-    GOLD,
     INK,
     PAPER,
-    TEAL,
     configure_matplotlib,
     output_directory,
     signature,
@@ -178,8 +187,13 @@ def main() -> None:
         type=Path,
         help="Gmsh mesh; defaults to the committed dragon mesh",
     )
-    parser.add_argument("--modes", type=int, default=32)
-    parser.add_argument("--dt", type=float, default=0.0125)
+    parser.add_argument("--dt", type=float, default=0.0015625)
+    parser.add_argument(
+        "--steps-per-frame",
+        type=int,
+        default=8,
+        help="number of timesteps between two frames of the animation",
+    )
     parser.add_argument("--final-time", type=float, default=2.0)
     parser.add_argument("--fps", type=int, default=12)
     parser.add_argument(
@@ -190,14 +204,12 @@ def main() -> None:
         help="CG degree for the solve; output is sampled at mesh vertices",
     )
     args = parser.parse_args()
+    if args.steps_per_frame < 1:
+        parser.error("--steps-per-frame must be at least 1")
 
     import firedrake as fd
 
-    from yonderdrake import (
-        CaputoDerivative,
-        Diethelm2008,
-        TimeMemoryStepper,
-    )
+    from yonderdrake.applications import CaputoWismerMaterial, CaputoWismerStepper
 
     configure_matplotlib(plt)
     destination = output_directory(args.output)
@@ -209,7 +221,8 @@ def main() -> None:
     )
     outline_points = dragon_outline()
     outline = np.vstack((outline_points, outline_points[0]))
-    mesh = fd.Mesh(str(mesh_path), comm=fd.COMM_SELF)
+    mesh = fd.Mesh(str(mesh_path))
+    communicator = mesh.comm
     space = fd.FunctionSpace(mesh, "CG", args.degree)
     output_view = (
         None
@@ -227,102 +240,118 @@ def main() -> None:
     initial_expression = 1.45 * fd.exp(-17.0 * throat_radius_squared) - 0.72 * fd.exp(
         -4.8 * throat_radius_squared
     )
-    model_names = (
-        "Classical",
-        *(rf"Caputo  $D_C^{{{order:.2f}}}$" for order in caputo_orders),
-    )
-    fields = {
-        name: fd.Function(space, name=name).interpolate(initial_expression)
-        for name in model_names
+    classical_name = "Classical"
+    fractional_orders = {
+        rf"Caputo  $D_C^{{{order:.2f}}}$": order for order in caputo_orders
     }
-    boundary_conditions = {
-        name: fd.DirichletBC(space, 0.0, "on_boundary") for name in model_names
-    }
-    for name, field in fields.items():
-        boundary_conditions[name].apply(field)
-    previous = {name: field.copy(deepcopy=True) for name, field in fields.items()}
-    older = {name: field.copy(deepcopy=True) for name, field in fields.items()}
-    test = fd.TestFunction(space)
+    model_names = (classical_name, *fractional_orders)
+    boundary_condition = fd.DirichletBC(space, 0.0, "on_boundary")
+    fields = {}
+    for name in model_names:
+        fields[name] = fd.Function(space, name=name).interpolate(initial_expression)
+        boundary_condition.apply(fields[name])
     time = fd.Constant(0.0)
     step_size = fd.Constant(args.dt)
+    solver_parameters = (
+        {
+            "snes_type": "ksponly",
+            "ksp_type": "cg",
+            "ksp_rtol": 1.0e-9,
+            "pc_type": "gamg",
+        }
+        if communicator.size > 1
+        else {
+            "snes_type": "ksponly",
+            "ksp_type": "preonly",
+            "pc_type": "lu",
+        }
+    )
 
-    def inertia_and_stiffness(name: str) -> Any:
-        field = fields[name]
-        acceleration = (field - 2.0 * previous[name] + older[name]) / step_size**2
-        return (
-            fd.inner(acceleration, test) * fd.dx
-            + wave_speed**2 * fd.inner(fd.grad(field), fd.grad(test)) * fd.dx
+    # The stepper divides the equation by c^2: its mass term is 1/(rho c^2)
+    # and its damping term is damping/rho, so rho = 1 and damping = b/c^2.
+    fractional_steppers = {
+        name: CaputoWismerStepper(
+            fields[name],
+            time,
+            step_size,
+            materials=(
+                CaputoWismerMaterial(
+                    indicator=fd.Constant(1.0),
+                    density=1.0,
+                    wave_speed=wave_speed,
+                    damping=damping / wave_speed**2,
+                    alpha=order,
+                ),
+            ),
+            bcs=boundary_condition,
+            solver_parameters=solver_parameters,
         )
-
-    ordinary_name = model_names[0]
-    fractional_orders = dict(zip(model_names[1:], caputo_orders, strict=True))
-    fractional_markers = {
-        name: CaputoDerivative(fields[name], fractional_orders[name])
-        for name in model_names[1:]
+        for name, order in fractional_orders.items()
     }
-    ordinary_residual = (
-        inertia_and_stiffness(ordinary_name)
+
+    # A Caputo marker needs 0 < alpha < 1, so the classical row writes the
+    # stepper's update by hand: the Newmark second difference, the stiffness
+    # average with weights 1/4, 1/2, 1/4, and a centred first difference.
+    classical = fields[classical_name]
+    classical_previous = classical.copy(deepcopy=True)
+    # The start level of the stepper does not contain the damping term, and
+    # all rows have the same initial data, so the classical row copies it.
+    classical_older = classical.copy(deepcopy=True)
+    classical_older.assign(next(iter(fractional_steppers.values())).older)
+    test = fd.TestFunction(space)
+    classical_residual = (
+        fd.inner(
+            (classical - 2.0 * classical_previous + classical_older) / step_size**2,
+            test,
+        )
+        / wave_speed**2
+        * fd.dx
+        + fd.inner(
+            fd.grad(
+                0.25 * classical + 0.5 * classical_previous + 0.25 * classical_older
+            ),
+            fd.grad(test),
+        )
+        * fd.dx
         + damping
+        / wave_speed**2
         * fd.inner(
-            fd.grad((fields[ordinary_name] - previous[ordinary_name]) / step_size),
+            fd.grad((classical - classical_older) / (2.0 * step_size)),
             fd.grad(test),
         )
         * fd.dx
     )
-    solver_parameters = {
-        "snes_type": "ksponly",
-        "ksp_type": "preonly",
-        "pc_type": "lu",
-    }
-    ordinary_solver = fd.NonlinearVariationalSolver(
+    classical_solver = fd.NonlinearVariationalSolver(
         fd.NonlinearVariationalProblem(
-            ordinary_residual,
-            fields[ordinary_name],
-            bcs=boundary_conditions[ordinary_name],
+            classical_residual,
+            classical,
+            bcs=boundary_condition,
         ),
         solver_parameters=solver_parameters,
     )
-    fractional_steppers = {}
-    for name in model_names[1:]:
-        residual = (
-            inertia_and_stiffness(name)
-            + damping
-            * fd.inner(
-                fd.grad(fractional_markers[name]),
-                fd.grad(test),
-            )
-            * fd.dx
-        )
-        fractional_steppers[name] = TimeMemoryStepper(
-            residual,
-            Diethelm2008(args.modes),
-            time,
-            step_size,
-            fields[name],
-            bcs=boundary_conditions[name],
-            solver_parameters=solver_parameters,
-        )
 
     times = [0.0]
     histories = {name: [p1_snapshot(field)] for name, field in fields.items()}
     number_of_steps = round(args.final_time / args.dt)
     for index in range(1, number_of_steps + 1):
-        ordinary_solver.solve()
-        for name in model_names[1:]:
-            fractional_steppers[name].advance()
-        for name in model_names:
-            older[name].assign(previous[name])
-            previous[name].assign(fields[name])
-            histories[name].append(p1_snapshot(fields[name]))
+        classical_solver.solve()
+        classical_older.assign(classical_previous)
+        classical_previous.assign(classical)
+        for stepper in fractional_steppers.values():
+            stepper.advance()
         time.assign(index * args.dt)
-        times.append(float(time))
+        if index % args.steps_per_frame == 0:
+            times.append(float(time))
+            for name, field in fields.items():
+                histories[name].append(p1_snapshot(field))
 
     history_arrays = {name: np.asarray(values) for name, values in histories.items()}
-    coordinates = np.asarray(mesh.coordinates.dat.data_ro).copy()
-    cells = np.asarray(
-        mesh.coordinates.function_space().cell_node_map().values,
-        dtype=np.int32,
-    ).copy()
+    gathered = gather_p1_animation_data(mesh, history_arrays, communicator)
+    if communicator.rank != 0:
+        communicator.barrier()
+        return
+    assert gathered is not None
+    coordinates, cells, history_arrays = gathered
     triangulation = tri.Triangulation(
         coordinates[:, 0],
         coordinates[:, 1],
@@ -342,81 +371,31 @@ def main() -> None:
     x_max, y_max = outline.max(axis=0)
     x_padding = 0.04 * (x_max - x_min)
     y_padding = 0.05 * (y_max - y_min)
+
+    # Plane waves exp(i(kx - omega t)) of the continuous equation have
+    # k = omega / sqrt(c^2 + b (-i omega)^alpha). The panel plots Im k.
     frequencies = np.geomspace(0.04, 8.0, 180)
-    simulation_orders = (1.0, *caputo_orders)
-    dispersion_by_order = {}
-    for order in simulation_orders:
+    slope_region = frequencies <= 0.8
+    attenuation_curves = []
+    for label, order, color in (
+        ("Classical", 1.0, INK),
+        (rf"Caputo  $\alpha={caputo_orders[0]:.2f}$", caputo_orders[0], CORAL),
+        (rf"Caputo  $\alpha={caputo_orders[1]:.2f}$", caputo_orders[1], BLUE),
+    ):
         wave_numbers = frequencies / np.sqrt(
             wave_speed**2 + damping * (-1j * frequencies) ** order
         )
         attenuation = np.imag(wave_numbers)
-        fit_region = frequencies <= 0.8
-        fitted_order = float(
+        slope = float(
             np.polyfit(
-                np.log(frequencies[fit_region]),
-                np.log(attenuation[fit_region]),
+                np.log(frequencies[slope_region]),
+                np.log(attenuation[slope_region]),
                 deg=1,
             )[0]
         )
-        dispersion_by_order[order] = (
-            attenuation,
-            fitted_order,
-        )
-    attenuation_curve_specs = (
-        ("Classical", 1.0, INK, "-", 2.6),
-        (
-            rf"Caputo  $\alpha={caputo_orders[0]:.2f}$",
-            caputo_orders[0],
-            CORAL,
-            "-",
-            3.8,
-        ),
-        (
-            rf"Riemann–Liouville  $\alpha={caputo_orders[0]:.2f}$",
-            caputo_orders[0],
-            GOLD,
-            (0, (4, 2)),
-            1.8,
-        ),
-        (
-            rf"Caputo  $\alpha={caputo_orders[1]:.2f}$",
-            caputo_orders[1],
-            BLUE,
-            "-",
-            3.8,
-        ),
-        (
-            rf"Riemann–Liouville  $\alpha={caputo_orders[1]:.2f}$",
-            caputo_orders[1],
-            TEAL,
-            (0, (4, 2)),
-            1.8,
-        ),
-    )
-    attenuation_curves = tuple(
-        (
-            label,
-            color,
-            linestyle,
-            linewidth,
-            *dispersion_by_order[order],
-        )
-        for label, order, color, linestyle, linewidth in attenuation_curve_specs
-    )
+        attenuation_curves.append((label, color, attenuation, slope))
+
     data_path = destination / "time-derivative-dragon-wave-data.csv.gz"
-    diagnostic_series = {}
-    for (
-        label,
-        _color,
-        _linestyle,
-        _linewidth,
-        attenuation,
-        _fitted_order,
-    ) in attenuation_curves:
-        diagnostic_series[f"{label}:attenuation"] = (
-            frequencies,
-            attenuation,
-        )
     save_plot_csv(
         data_path,
         times=times,
@@ -431,29 +410,27 @@ def main() -> None:
             "wave_speed": wave_speed,
             "damping": damping,
             "dt": args.dt,
+            "steps_per_frame": args.steps_per_frame,
             "final_time": args.final_time,
             "fps": args.fps,
             "element_degree": args.degree,
             "mesh": mesh_path.name,
+            "mpi_ranks": communicator.size,
             "pressure_limit": value_limit,
             "pressure_linthresh": pressure_norm.linthresh,
-            "fitted_orders": {
-                label: fitted_order
-                for (
-                    label,
-                    _color,
-                    _linestyle,
-                    _linewidth,
-                    _attenuation,
-                    fitted_order,
-                ) in attenuation_curves
+            "attenuation_slopes": {
+                label: slope
+                for label, _color, _attenuation, slope in attenuation_curves
             },
         },
         anatomy=(
             outline,
             np.ones(outline.shape[0], dtype=np.uint8),
         ),
-        series=diagnostic_series,
+        series={
+            f"{label}:attenuation": (frequencies, attenuation)
+            for label, _color, attenuation, _slope in attenuation_curves
+        },
     )
 
     figure = plt.figure(figsize=(17.0, 14.0), facecolor=PAPER)
@@ -469,7 +446,7 @@ def main() -> None:
         wspace=0.20,
     )
     figure.suptitle(
-        "Attenuation on the dragon",
+        "Damped waves on the dragon",
         x=0.040,
         y=0.973,
         ha="left",
@@ -481,9 +458,8 @@ def main() -> None:
         0.041,
         0.923,
         (
-            rf"$\Delta t={args.dt:g}$  •  "
-            rf"$\alpha\in\{{{caputo_orders[0]:.2f},"
-            rf"{caputo_orders[1]:.2f}\}}$  •  "
+            rf"$c={wave_speed:g}$,  $b={damping:g}$,  "
+            rf"$\Delta t={args.dt:g}$,  "
             f"{coordinates.shape[0]:,} vertices"
         ),
         color=INK,
@@ -516,12 +492,11 @@ def main() -> None:
     surfaces = []
     surface_axes = []
     heatmaps = []
-    attenuation_markers = []
     diagnostic_axis = figure.add_subplot(grid[:, 2])
     diagnostic_axis.text(
         0.5,
         1.015,
-        "attenuation laws",
+        "plane-wave attenuation",
         transform=diagnostic_axis.transAxes,
         ha="center",
         color=INK,
@@ -535,27 +510,6 @@ def main() -> None:
     diagnostic_axis.yaxis.set_label_position("right")
     diagnostic_axis.yaxis.tick_right()
     diagnostic_axis.grid(True, which="both", alpha=0.18)
-    frequency_probe = diagnostic_axis.axvline(
-        frequencies[0],
-        color=INK,
-        linewidth=0.9,
-        alpha=0.35,
-    )
-    frequency_label = diagnostic_axis.text(
-        0.96,
-        0.36,
-        "",
-        transform=diagnostic_axis.transAxes,
-        ha="right",
-        color=INK,
-        fontsize=22,
-        bbox={
-            "facecolor": PAPER,
-            "edgecolor": "none",
-            "alpha": 0.84,
-            "pad": 1.5,
-        },
-    )
     initial_values = history_arrays[model_names[0]][0]
     for row, _name in enumerate(model_names):
         surface_axis = figure.add_subplot(grid[row, 0], projection="3d")
@@ -602,7 +556,7 @@ def main() -> None:
             surface_axis.text2D(
                 0.5,
                 1.02,
-                "wave surface",
+                "graph of u",
                 transform=surface_axis.transAxes,
                 ha="center",
                 color=INK,
@@ -611,7 +565,7 @@ def main() -> None:
             heatmap_axis.text(
                 0.5,
                 1.02,
-                "pressure heatmap",
+                "heatmap of u",
                 transform=heatmap_axis.transAxes,
                 ha="center",
                 color=INK,
@@ -634,37 +588,19 @@ def main() -> None:
             fontsize=24,
         )
 
-    for (
-        label,
-        color,
-        linestyle,
-        linewidth,
-        attenuation,
-        fitted_order,
-    ) in attenuation_curves:
-        legend_label = label.replace("Riemann–Liouville", "RL")
+    for label, color, attenuation, slope in attenuation_curves:
         diagnostic_axis.loglog(
             frequencies,
             attenuation,
             color=color,
-            linewidth=linewidth,
-            linestyle=linestyle,
+            linewidth=3.2,
             alpha=0.94,
-            label=rf"{legend_label}  ($m={fitted_order:.2f}$)",
+            label=rf"{label}  ($m={slope:.2f}$)",
         )
-        (attenuation_marker,) = diagnostic_axis.plot(
-            [frequencies[0]],
-            [attenuation[0]],
-            marker="o",
-            markersize=5,
-            color=color,
-            linestyle="none",
-            zorder=6,
-        )
-        attenuation_markers.append(attenuation_marker)
-
     diagnostic_axis.legend(
         loc="upper left",
+        title=r"$m$: fitted slope for $\omega\leq 0.8$",
+        title_fontsize=14,
         fontsize=14,
         frameon=False,
         handlelength=2.1,
@@ -677,7 +613,7 @@ def main() -> None:
         heatmaps[0],
         cax=colorbar_axis,
         orientation="horizontal",
-        label="acoustic pressure",
+        label="u",
     )
     pressure_colorbar.set_ticks((-value_limit, 0.0, value_limit))
     pressure_colorbar.formatter = ticker.FuncFormatter(
@@ -691,8 +627,6 @@ def main() -> None:
 
     def update(frame: int):
         artists = []
-        frequency_index = round(frame * (len(frequencies) - 1) / max(1, len(times) - 1))
-        probe_frequency = frequencies[frequency_index]
         for row, name in enumerate(model_names):
             values = history_arrays[name][frame]
             triangle_values = values[cells]
@@ -709,21 +643,8 @@ def main() -> None:
             heatmaps[row].set_array(values)
             heatmaps[row].set_clim(pressure_norm.vmin, pressure_norm.vmax)
             artists.extend((surfaces[row], heatmaps[row]))
-        for marker, curve in zip(
-            attenuation_markers,
-            attenuation_curves,
-            strict=True,
-        ):
-            attenuation = curve[4]
-            marker.set_data(
-                [probe_frequency],
-                [attenuation[frequency_index]],
-            )
-            artists.append(marker)
-        frequency_probe.set_xdata([probe_frequency, probe_frequency])
-        frequency_label.set_text(rf"$\omega={probe_frequency:.2f}$")
         time_label.set_text(f"t = {times_array[frame]:.3f}")
-        artists.extend((frequency_probe, frequency_label, time_label))
+        artists.append(time_label)
         return artists
 
     movie = animation.FuncAnimation(
@@ -748,6 +669,7 @@ def main() -> None:
         print(f"{name}: final peak {np.max(np.abs(history_arrays[name][-1])):.6e}")
     for name, stepper in fractional_steppers.items():
         print(name, stepper.solver_stats())
+    communicator.barrier()
 
 
 if __name__ == "__main__":

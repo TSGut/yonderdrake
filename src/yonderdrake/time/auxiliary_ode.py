@@ -29,7 +29,24 @@ from yonderdrake.time.representations import (
 
 
 class AuxiliaryODEStepper(StepperLifecycle):
-    """Advance a mixed physical-plus-diffusive-mode Firedrake state."""
+    """Advance ``u`` and its memory modes as one mixed problem.
+
+    :func:`~yonderdrake.TimeMemoryStepper` returns this class for a
+    positive-rate representation with :class:`~yonderdrake.AuxiliaryODE`.
+    Construct it with :func:`~yonderdrake.TimeMemoryStepper`, which documents
+    the arguments. The class accepts one marker on a scalar field.
+
+    Attributes
+    ----------
+    F, representation, t, dt, u, bcs
+        The arguments of :func:`~yonderdrake.TimeMemoryStepper`.
+    formulation : ~yonderdrake.AuxiliaryODE
+        The formulation in use.
+    parameter : float
+        The ``alpha`` or ``decay_rate`` of the marker.
+    spectrum : object
+        The rates and weights of the memory modes.
+    """
 
     def __init__(
         self,
@@ -268,7 +285,35 @@ class AuxiliaryODEStepper(StepperLifecycle):
         self._rebuild_solver = False
 
     def advance(self) -> None:
-        """Solve and atomically commit the physical-plus-mode mixed state."""
+        """Solve the mixed problem for ``u`` and its memory modes.
+
+        The step starts at the current value of ``t`` and has the length of the
+        current value of ``dt``. The method leaves ``t`` unchanged. Assign
+        ``t + dt`` to ``t`` after the call. ``dt`` can differ from the
+        previous step.
+
+        Raises
+        ------
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. The expected
+            time is the end of the last accepted step, or the initial time before
+            the first step.
+        RuntimeError
+            If the ``alpha`` or ``decay_rate`` of a marker changed after construction.
+        TypeError
+            If ``dt`` is not a real number.
+        ValueError
+            If ``t`` is not finite, or if ``dt`` is not finite and positive.
+        ValueError
+            With :class:`~yonderdrake.SumOfExponentials`, if ``dt`` is below
+            ``min_step`` or the step ends after ``t_final``.
+
+        Notes
+        -----
+        When the nonlinear solve fails, the method restores ``u`` and keeps the
+        memory of the last accepted step. It then raises the exception of the
+        solver again. ``solver_stats()['failures']`` counts these calls.
+        """
         if self._read_parameter() != self.parameter:
             if self._operator_kind != "exponential_memory":
                 raise RuntimeError(
@@ -329,22 +374,59 @@ class AuxiliaryODEStepper(StepperLifecycle):
 
     @property
     def history(self) -> tuple[Any, ...]:
+        """Copies of the memory-mode fields, as one tuple."""
         return tuple(mode.copy(deepcopy=True) for mode in self._state.subfunctions[1:])
 
     @property
     def transformed_residual(self) -> Any:
+        """The UFL residual on the mixed space that the stepper gives to Firedrake.
+
+        It is the sum of the residual in ``u`` and the residuals of the memory
+        modes.
+        """
         return self._transformed_residual
 
     @property
     def mode_residuals(self) -> tuple[Any, ...]:
-        """Residual forms for residual-level verification and diagnostics."""
+        """The UFL residual of each memory-mode equation, as one tuple."""
         return self._mode_residuals
 
     @property
     def appctx(self) -> dict[str, Any]:
+        """A copy of the application context of the nonlinear solver.
+
+        The entry ``'yonderdrake'`` is a dictionary that describes the fields of
+        the mixed space. Its keys are ``'formulation'``, ``'operator_kind'``,
+        ``'scheme'``, ``'field_names'``, ``'physical_field'`` and
+        ``'mode_fields'``. ``'physical_field'`` is the index of ``u`` and
+        ``'mode_fields'`` holds the indices of the memory modes, for a PETSc field
+        split (:doc:`/examples/solvers-and-mpi`).
+        """
         return dict(self._appctx)
 
     def solver_stats(self) -> dict[str, Any]:
+        """Return the counters and the storage figures of the stepper.
+
+        Returns
+        -------
+        dict
+            A new dictionary with these keys:
+
+            ``'solves'``
+                The number of accepted steps.
+            ``'failures'``
+                The number of ``advance()`` calls whose nonlinear solve failed.
+            ``'nonlinear_iterations'``, ``'linear_iterations'``
+                The iteration totals of the accepted steps.
+            ``'num_modes'``
+                The number of memory modes.
+            ``'stored_fields'``
+                The number of fields of the mixed space, ``num_modes + 1``.
+            ``'scheme'``
+                The scheme of the formulation.
+            ``'last_step_size'``
+                The ``dt`` of the last step, or ``None`` before the first step.
+        """
         return {
             "solves": self._solve_count,
             "failures": self._failure_count,
@@ -357,6 +439,25 @@ class AuxiliaryODEStepper(StepperLifecycle):
         }
 
     def reset(self, u0: Any, t0: Any = None) -> None:
+        """Start a new run from a new initial state.
+
+        The method assigns ``u0`` to ``u`` and sets every memory mode to zero. The
+        current time becomes the lower limit of the marker. The counters of
+        :meth:`solver_stats` return to zero.
+
+        Parameters
+        ----------
+        u0 : firedrake.Function or float
+            The new initial state, a value that ``u.assign`` accepts.
+        t0 : float, optional
+            The new initial time. The method assigns it to ``t``. When omitted,
+            the current value of ``t`` is the initial time.
+
+        Raises
+        ------
+        TypeError
+            If ``t0`` is given and ``t`` is not a :class:`~firedrake.constant.Constant`.
+        """
         if t0 is not None:
             self._require_assignable_time("t")
         self.u.assign(u0)
@@ -400,6 +501,23 @@ class AuxiliaryODEStepper(StepperLifecycle):
         return payload
 
     def checkpoint_state(self) -> dict[str, Any]:
+        """Return the state of the stepper as a dictionary.
+
+        The dictionary holds the settings of the stepper, ``t``, ``dt`` and the
+        counters. It also holds the values of ``u`` and of the memory that this MPI
+        rank owns. :meth:`restore_checkpoint` restores it. Use
+        :meth:`save_checkpoint` to write a file (:doc:`/examples/checkpointing`).
+
+        Returns
+        -------
+        dict
+            A new dictionary of numbers, strings, lists and tuples.
+
+        Notes
+        -----
+        The method stores the current value of ``t`` as the time of the state. Call
+        it after ``t`` holds the end of the last accepted step.
+        """
         state = self._checkpoint_metadata()
         state.update(
             {
@@ -426,7 +544,31 @@ class AuxiliaryODEStepper(StepperLifecycle):
         return fields
 
     def save_checkpoint(self, checkpoint: Any, *, name: str = "state") -> None:
-        """Save collective state to a Firedrake CheckpointFile."""
+        """Save the state of the stepper in a Firedrake checkpoint file.
+
+        The file stores ``u``, the memory, ``t``, ``dt``, the counters and the
+        settings of the stepper (:doc:`/examples/checkpointing`). Call the method
+        on all MPI ranks.
+
+        Parameters
+        ----------
+        checkpoint : firedrake.CheckpointFile
+            A file that is open for writing on the communicator of the mesh.
+        name : str, default 'state'
+            The name of the state in the file. It starts with a letter and holds
+            letters, digits and underscores only.
+
+        Raises
+        ------
+        ValueError
+            If ``name`` is not a valid name, or if the file already holds a state
+            with this name.
+
+        Notes
+        -----
+        The method stores the current value of ``t`` as the time of the state. Call
+        it after ``t`` holds the end of the last accepted step.
+        """
         save_checkpoint_file(
             checkpoint,
             name=name,
@@ -435,7 +577,31 @@ class AuxiliaryODEStepper(StepperLifecycle):
         )
 
     def load_checkpoint(self, checkpoint: Any, *, name: str = "state") -> None:
-        """Load collective state from a Firedrake CheckpointFile."""
+        """Load a state that :meth:`save_checkpoint` wrote.
+
+        Build the stepper on the mesh that ``checkpoint.load_mesh`` returns, with
+        the residual and the settings of the saved stepper
+        (:doc:`/examples/checkpointing`). The method assigns the stored time and
+        timestep to ``t`` and ``dt``. Call it on all MPI ranks.
+
+        Parameters
+        ----------
+        checkpoint : firedrake.CheckpointFile
+            A file that is open for reading.
+        name : str, default 'state'
+            The name of the state in the file.
+
+        Raises
+        ------
+        TypeError
+            If ``t`` or ``dt`` is not a :class:`~firedrake.constant.Constant`.
+        ValueError
+            If ``name`` is not a valid name, or if the file holds no state with
+            this name.
+        ValueError
+            If the state does not match the stepper. :meth:`restore_checkpoint`
+            lists the conditions. The stepper stays unchanged.
+        """
         fields = self._checkpoint_file_fields()
         state, loaded = load_checkpoint_file(
             checkpoint,
@@ -452,6 +618,28 @@ class AuxiliaryODEStepper(StepperLifecycle):
         self.restore_checkpoint(state)
 
     def restore_checkpoint(self, state: dict[str, Any]) -> None:
+        """Restore a state that :meth:`checkpoint_state` returned.
+
+        The method assigns the stored time and timestep to ``t`` and ``dt``. The
+        next ``advance()`` builds a new nonlinear solver.
+
+        Parameters
+        ----------
+        state : dict
+            The dictionary from ``checkpoint_state()`` of a stepper with the same
+            markers, representation and formulation, on the same mesh partition.
+
+        Raises
+        ------
+        TypeError
+            If ``t`` or ``dt`` is not a :class:`~firedrake.constant.Constant`.
+        ValueError
+            If the markers, the value of ``alpha`` or ``decay_rate``, the
+            representation or the formulation of the state differ from the stepper.
+        ValueError
+            If a stored array does not have the local size of its field, or if a
+            stored value is not finite.
+        """
         self._require_assignable_time("t", "dt")
         representations = validate_stepper_metadata(
             state,

@@ -1,11 +1,40 @@
 (direct-time-methods)=
 # Direct convolution methods
 
-The diffusive representations replace the power-law kernel with a fixed set of
-memory modes. Yonderdrake also provides three uniform-grid methods that act on
-the convolution itself. They are useful when a published discretization is
-part of the model, when second-order time accuracy is important, or when a
-long run makes direct history too expensive.
+A direct method acts on the convolution itself and stores the solution
+history. It has no memory modes and takes no `formulation`. Yonderdrake has
+four direct methods:
+
+| Method | Timestep | Convergence on smooth solutions | History storage after $N$ steps |
+| --- | --- | --- | --- |
+| `FullHistory` | variable | order $2-\alpha$ | $N$ fields |
+| `LubichCQ` | uniform | second order with BDF2, first order with BDF1 | $N$ fields |
+| `AlikhanovL21Sigma` | uniform | second order | $N$ fields |
+| `FastObliviousCQ` | uniform | first order | $O(\log N)$ fields |
+
+{doc}`../methods` gives the situation that each method fits.
+
+## Full history
+
+`FullHistory()` integrates the piecewise-linear solution history against the
+Caputo kernel. This is the L1 method on variable steps:
+
+$$
+D_C^\alpha u(t_n)\approx
+\frac1{\Gamma(2-\alpha)}
+\sum_{k=0}^{n-1}
+\frac{u_{k+1}-u_k}{t_{k+1}-t_k}
+\left[
+(t_n-t_k)^{1-\alpha}-(t_n-t_{k+1})^{1-\alpha}
+\right].
+$$
+
+The method has no spectrum to tune, so the timestep is its only error source
+in time. Its convergence order on smooth solutions is $2-\alpha$. It stores
+one increment for each accepted step, and the work at each step grows with
+the number of accepted steps.
+[Lin and Xu (2007)](https://doi.org/10.1016/j.jcp.2007.02.001) analyse the L1
+formula on uniform steps.
 
 ## Lubich convolution quadrature
 
@@ -30,13 +59,15 @@ $$
 
 BDF2 is the default. `num_corrections` adds Lubich starting weights that are
 exact for the first powers $t^{\alpha},t^{2\alpha},\ldots$. The default is one
-correction for BDF1 and two for BDF2.
+correction for BDF1 and two for BDF2, and the allowed values are 0 through 16.
 
-It uses $O(n)$ distributed-field storage and $O(n)$ work at step $n$, giving
-$O(N^2)$ total history work. It requires a uniform timestep. BDF2 gives
-second-order convergence for sufficiently regular data. Initial singularities
-can reduce the observed order, which is why the starting corrections are part
-of the default.
+A singular solution at $t=0$ reduces the observed convergence order of BDF2.
+The starting corrections restore it for the powers they cover. If the linear
+system for the starting weights is poorly conditioned, construction emits
+`StartingCorrectionAdvisoryWarning`. Lower `num_corrections` in that case.
+
+The method requires a uniform timestep. It stores $O(n)$ fields and does
+$O(n)$ work at step $n$, so the history work of $N$ steps is $O(N^2)$.
 
 ## Alikhanov L2-1-sigma
 
@@ -46,66 +77,48 @@ $$
 \sigma=1-\frac{\alpha}{2}.
 $$
 
-The complete residual is evaluated at $t_{n+\sigma}$. Yonderdrake therefore
-replaces an ordinary occurrence of the solution by
+The method evaluates the complete residual at $t_{n+\sigma}$. Yonderdrake
+therefore replaces an ordinary occurrence of the solution by
 $\sigma u_{n+1}+(1-\sigma)u_n$ and replaces the symbolic time by
 $t_n+\sigma h$. The fractional marker and every other term then share the
 same offset equation.
 
-The method is second order on smooth solutions and usually retains better
-accuracy than uncorrected high-order formulas near a weak initial singularity.
-It requires a uniform timestep, Caputo markers with one shared $\alpha$, and
-stores the full increment history. Its storage and total history work are
-$O(N)$ fields and $O(N^2)$ respectively.
+The method is second-order accurate on smooth solutions. It requires a
+uniform timestep and Caputo markers with one shared $\alpha$. It stores the
+full increment history: $O(N)$ fields and $O(N^2)$ total history work.
 
 ## Fast oblivious convolution quadrature
 
-`FastObliviousCQ` accelerates BDF1 convolution quadrature.
-Recent increments are applied exactly. Older increments are grouped into
-dyadic blocks and integrated on conjugate Talbot contours. Complex contour
-states are represented internally by coupled real arrays, so the public
-Firedrake problem still uses real scalar fields.
+`FastObliviousCQ` accelerates BDF1 convolution quadrature. It applies the
+most recent increments exactly. It groups older increments into dyadic blocks
+and integrates them on conjugate Talbot contours. The Firedrake problem stays
+real-valued.
 
 For $N$ accepted steps, the history has $O(\log N)$ work per step and
 $O(\log N)$ distributed-field storage, giving $O(N\log N)$ total history work.
-The constants include the contour nodes at every active level, so direct
-history can remain smaller and faster for short runs. The time discretization
-is BDF1 and is therefore first order.
+The constants include the contour nodes at every active level, so
+`FullHistory` is smaller and faster for short runs. The time discretization
+is BDF1 and is therefore first-order accurate.
 
-The principal controls are:
+The controls are:
 
-| Control | Meaning |
-| --- | --- |
-| `target_error` | Relative accuracy of every contour weight; selects the default number of contour nodes |
-| `nodes_per_level` | Explicit contour quadrature size per dyadic level |
-| `direct_steps` | Number of recent increments kept exact |
-| `num_levels` | Dyadic depth, supporting at most $2^{\mathtt{num\_levels}}-1$ steps |
-| `contour` | Currently the published `"talbot"` contour |
+| Control | Meaning | Allowed values |
+| --- | --- | --- |
+| `target_error` | Relative accuracy of every contour weight for $\alpha\le0.9$. It selects the default number of contour nodes. | $10^{-8}$ up to, but not including, 1 |
+| `nodes_per_level` | Number of contour nodes for each dyadic level, when set explicitly | 4 through 64 |
+| `direct_steps` | Number of recent increments that the method applies exactly | 6 through 4096 |
+| `num_levels` | Dyadic depth. A run takes at most $2^{\mathtt{num\_levels}}-1$ steps. | 1 through 60 |
+| `contour` | `"talbot"`, the only contour | |
 
-A block of $2^\ell$ increments is consulted only while its content is between
-$\max(\mathtt{direct\_steps},2^{\ell+1})+1$ and
-$\max(6\cdot 2^\ell,\mathtt{direct\_steps}+2^{\ell+1})-1$ steps old;
-`FastObliviousCQ.contour_ages(level)` returns these bounds. Each level's
-Talbot contour is sized for exactly that age range: it crosses the real axis
-where the BDF1 resolvent power at the oldest age has grown by $e^{8}$, but no
-closer than $0.3/h$ to the resolvent pole at $1/h$. With the default node
-count the relative error of every weight stays below `target_error` on every
-level for all $\alpha\le 0.9$; the `contour_spectrum` metadata records the
-age range and the contour parameters. Relative errors below $10^{-8}$ are not
-attainable in double precision on the far levels, where the weights
-themselves are tiny, so `target_error` is bounded below by that value. A
-short `direct_steps` makes the youngest contour age small and raises the
-default node count needed to truncate the contour tails.
+`contour_ages(level)` reports the range of history ages that a level serves.
 
 The method requires a uniform timestep. Increase `nodes_per_level` to check
 contour convergence independently of timestep convergence. Increase
-`num_levels` before a run if its configured maximum step count is too small.
+`num_levels` before a run if the run needs more steps than the maximum.
 
-All three direct methods discretize only the Caputo part. A Riemann-Liouville
-marker adds its initial-trace term $u(t_0)(t-t_0)^{-\alpha}/\Gamma(1-\alpha)$
-in closed form, exactly as the diffusive paths do, so the convolution weights
-never act on the constant $u_0$ and the stated orders carry over to
-Riemann-Liouville problems with a classical trace.
+## Riemann-Liouville markers
 
-To choose between these and the diffusive representations, see
-{doc}`../methods`.
+`FullHistory`, `LubichCQ` and `FastObliviousCQ` discretize the Caputo part of
+a Riemann-Liouville marker and add the initial-trace term
+({ref}`riemann-liouville-initial-trace`). `AlikhanovL21Sigma` rejects
+Riemann-Liouville markers.

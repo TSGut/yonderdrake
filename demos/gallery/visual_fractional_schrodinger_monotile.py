@@ -105,8 +105,8 @@ def main() -> None:
         ) from error
 
     from yonderdrake import (
+        BirkSong,
         CaputoDerivative,
-        Diethelm2008,
         SpectralFractionalLaplacian,
         TimeMemoryStepper,
     )
@@ -245,7 +245,7 @@ def main() -> None:
     ) * fd.dx + local_hamiltonian_form(time_state, time_test)
     time_stepper = TimeMemoryStepper(
         time_form,
-        Diethelm2008(args.modes),
+        BirkSong(args.modes),
         time,
         step_size,
         time_state,
@@ -272,7 +272,7 @@ def main() -> None:
     )
     fully_stepper = TimeMemoryStepper(
         fully_form,
-        Diethelm2008(args.modes),
+        BirkSong(args.modes),
         time,
         step_size,
         fully_state,
@@ -352,7 +352,7 @@ def main() -> None:
         wspace=0.08,
     )
     figure.suptitle(
-        "Fractional Schrödinger on the Aperiodic Monotile",
+        "Fractional Schrödinger equations on the aperiodic monotile",
         x=0.045,
         y=0.965,
         ha="left",

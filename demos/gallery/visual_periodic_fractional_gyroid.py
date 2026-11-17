@@ -1,4 +1,4 @@
-"""Race two 3D periodic fractional heat flows through a multiscale gyroid."""
+"""Compare two periodic fractional heat flows that start from one gyroid field."""
 
 from __future__ import annotations
 
@@ -144,7 +144,6 @@ def _simulate(args: argparse.Namespace, destination: Path) -> tuple[GyroidData, 
         *shape,
         *lengths,
         hexahedral=True,
-        reorder=False,
     )
     space = fd.FunctionSpace(mesh, "Q", 1)
     x, y, z = fd.SpatialCoordinate(mesh)
@@ -329,7 +328,7 @@ def _render(
 
     figure = plt.figure(figsize=(16.0, 10.0), facecolor=PAPER)
     figure.suptitle(
-        "A fractional race through a periodic gyroid",
+        "Periodic fractional heat flow from a gyroid field",
         x=0.045,
         y=0.960,
         ha="left",
@@ -362,7 +361,11 @@ def _render(
     slice_images = []
     color_maps = ("viridis", "magma")
     title_colors = ("#168c8c", "#d04f55")
-    descriptions = ("more nonlocal · fine modes linger", "near-local · fine modes fade")
+    descriptions = tuple(
+        "Fourier mode $k$ decays at rate "
+        rf"${diffusivity:.2f}\,|k|^{{{2.0 * order:.2f}}}$"
+        for order in data.orders
+    )
     middle_z = data.shape[2] // 2
     extent = (0.0, data.lengths[0], 0.0, data.lengths[1])
     for column, (name, order, color_map, title_color, description) in enumerate(

@@ -17,33 +17,27 @@ zero extension.
 
 ## Discretization
 
-Yonderdrake applies a real multidimensional FFT to the unique periodic nodal
-values, multiplies every discrete mode by $|k|^{2s}$, and transforms the
-result back into the same Firedrake space. When the returned field appears in
-`inner(Lu, v) * dx`, Firedrake supplies the ordinary finite-element mass
-action. There is no sinc or singular quadrature parameter.
+Yonderdrake applies the operator in three steps:
 
-The operator currently accepts:
+1. It applies a real multidimensional FFT to the unique periodic nodal values.
+2. It multiplies every discrete Fourier mode by $|k|^{2s}$.
+3. It transforms the result back into the same Firedrake space.
 
-- scalar continuous degree-one nodal fields
-- uniform `PeriodicIntervalMesh` meshes in one dimension
-- fully periodic `PeriodicRectangleMesh(..., quadrilateral=True)` meshes in
-  two dimensions
-- fully periodic `PeriodicBoxMesh(..., hexahedral=True)` meshes in three
-  dimensions.
+When the returned field appears in `inner(Lu, v) * dx`, Firedrake supplies the
+finite-element mass action. The operator has no sinc parameter and no
+singular quadrature parameter.
 
-Use at least three cells in every direction. With only two periodic cells,
-Firedrake's localized coordinate field places both wrapped cells on the same
-interval, so there is no unique geometric reconstruction of the FFT grid.
+{doc}`../examples/spatial-operators` lists the meshes and spaces that the
+operator accepts.
 
-Construction validates the complete mesh collectively. It reconstructs each
-coordinate level, checks uniform spacing and axis-aligned tensor cells,
-requires periodic identification in every direction, and verifies a
-one-to-one map between global degrees of freedom and the logical FFT grid.
-Nonperiodic, partially periodic, triangular or tetrahedral, deformed,
-overlapping, and higher-order spaces are rejected before the operator can be
-assembled. The same reconstruction and Fourier kernel are used in 1D, 2D,
-and 3D, on either serial or distributed Firedrake fields.
+Use at least three cells in every direction. With two periodic cells,
+Firedrake's coordinate field places both cells on the same interval, so the
+FFT grid cannot be reconstructed from the coordinates.
 
-`diagnostics()` reports the logical shape, physical lengths, spacing, rank
-count, backend, and application count.
+Construction checks the whole mesh on all MPI ranks together. It requires
+uniform spacing, axis-aligned tensor cells, periodicity in every direction,
+and exactly one degree of freedom at each grid point.
+
+`diagnostics()` reports the grid shape, the side lengths, the spacing, the
+MPI rank count, the FFT backend, and the application count.
+{ref}`The API reference <spatial-operator-objects>` lists every key.

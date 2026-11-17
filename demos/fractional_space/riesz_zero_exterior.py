@@ -21,6 +21,7 @@ def main() -> None:
     u = Function(space, name="compact_domain_field").interpolate(
         x * (1.0 - x) * y * (1.0 - y)
     )
+    # [docs-begin operator]
     operator = RieszFractionalLaplacian(
         u,
         0.35,
@@ -28,6 +29,7 @@ def main() -> None:
         target_quadrature_degree=5,
         assembly="matfree",
     )
+    # [docs-end operator]
     action = assemble(operator)
     energy = assemble(inner(u, action) * dx)
 

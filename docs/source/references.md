@@ -46,7 +46,7 @@ Firedrake's external-operator interface.
   [doi:10.1007/BF01398686](https://doi.org/10.1007/BF01398686).
 - C. Lubich, *Convolution quadrature and discretized operational calculus. II*,
   Numerische Mathematik 52 (1988), 413-425,
-  [doi:10.1007/BF01398687](https://doi.org/10.1007/BF01398687).
+  [doi:10.1007/BF01462237](https://doi.org/10.1007/BF01462237).
 - A. A. Alikhanov, *A new difference scheme for the time fractional diffusion
   equation*, Journal of Computational Physics 280 (2015), 424-438,
   [doi:10.1016/j.jcp.2014.09.031](https://doi.org/10.1016/j.jcp.2014.09.031).

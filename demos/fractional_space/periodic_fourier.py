@@ -11,13 +11,13 @@ from yonderdrake import PeriodicFractionalLaplacian
 
 def main() -> None:
     """Apply the periodic operator and print the known-mode error."""
+    # [docs-begin operator]
     mesh = fd.PeriodicRectangleMesh(
         24,
         20,
         2.0 * pi,
         2.0 * pi,
         quadrilateral=True,
-        reorder=False,
     )
     space = fd.FunctionSpace(mesh, "Q", 1)
     x, y = fd.SpatialCoordinate(mesh)
@@ -27,6 +27,7 @@ def main() -> None:
     s = 0.6
 
     action = fd.assemble(PeriodicFractionalLaplacian(u, s))
+    # [docs-end operator]
     exact = fd.Function(space).interpolate(13.0**s * u)
     relative_error = fd.norm(action - exact) / fd.norm(exact)
 

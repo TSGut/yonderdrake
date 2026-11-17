@@ -3,19 +3,21 @@
 These comparisons show how the numerical controls affect accuracy, setup
 cost, repeated work, and storage. Absolute timings depend on the machine,
 mesh, solver configuration, and MPI layout. The trends are the useful part.
-Performance drivers warm each application or operator once before recording
-cases, then time long enough to avoid reporting sub-millisecond single-call
-noise.
+The `spatial_operator_scaling` and `time_fractional_scaling` drivers warm each
+operator or application once. They then repeat each case until a minimum sample
+time has passed. The `riesz_backend_comparison` driver applies each backend
+once, then reports the median of five single calls.
 
 The [benchmark sources](https://github.com/TSGut/yonderdrake/tree/main/benchmarks)
-reproduce the figures and write their measurements as CSV files for a
-comparison on different hardware. Run them from the repository root with
-`python -m benchmarks.<script>`.
+reproduce the figures. Run them from the repository root with
+`python -m benchmarks.<script>`. Each figure script writes its measurements as
+CSV files to `benchmarks/benchmarks-output/`. The repository does not ship
+these CSV files.
 
 | Question | Measurement | Practical consequence |
 | --- | --- | --- |
 | How many memory modes are enough? | Error against analytic fractional derivatives with no timestep or PDE error | Increase $L$ until the quantity of interest stops changing, then refine the timestep |
-| What controls time-stepping cost? | Setup and steady cost while varying $h$, $\Delta t$, and $L$ separately | Mesh size controls each solve, $L$ controls memory work and storage, and $\Delta t$ controls how many solves are needed |
+| What controls time-stepping cost? | Setup cost and cost per step while varying $h$, $\Delta t$, and $L$ separately | Mesh size controls each solve, $L$ controls memory work and storage, and $\Delta t$ controls how many solves are needed |
 | How accurate is the spectral sinc control? | Error against an analytic fractional eigenvalue power | Tighten the sinc target until its error is below the mesh error |
 | What is paid once and what is paid repeatedly? | First application and cached application timings | Setup matters for short jobs, while repeated cost matters for long integrations and inverse problems |
 | Which Riesz backend fits the problem? | Construction, application, storage, and agreement with dense assembly | Matrix-free avoids storage, H-matrices trade compression error and setup for faster reuse, and dense assembly is a small-problem reference |
@@ -23,8 +25,8 @@ comparison on different hardware. Run them from the repository root with
 (time-derivative-representation-benchmarks)=
 ## Time-memory representations
 
-The first comparison applies every supported and comparison-only time-memory
-representation to the same two analytic functions over six decades of time.
+The first comparison applies every time-memory representation to the same
+two analytic functions over six decades of time.
 The fixed-count methods use 40 or 41 modes to respect the even-count
 Gauss-Laguerre and odd-count Simpson rules. `SumOfExponentials` derives its mode
 count from a $10^{-4}$ kernel target on the declared interval. Its newest
@@ -53,36 +55,30 @@ or linear solver.
   </figure>
 </div>
 
-`BirkSong` is the default. `Diethelm2008` and `SumOfExponentials` are supported
-alternatives. `Diethelm2022`, `YuanAgrawal`, and `SineDiffusive` are
-literature-comparison options. The large differences in their curves come from
-the placement and scaling of the modes over the problem's time range. Mode
-count alone does not determine accuracy.
-
-`SineDiffusive` uses exact undamped rotations. The other rows use a decaying
-first-order update. Its slow mode refinement and persistent long-time error
-are visible in the results.
+The differences between the curves come from the placement and scaling of the
+modes over the time range. Mode count alone does not determine accuracy.
+{ref}`diffusive-representations` describes each representation.
 
 ### Accuracy at matched computational cost
 
 Equal mode counts are close to equal cost for the positive-rate methods
-because they use the same static-memory recurrence. The sine representation
-stores and advances two states per frequency. The cost-matched comparison
+because they use the same recurrence. `SineDiffusive` stores and advances two
+states per frequency. The cost-matched comparison
 therefore calibrates each fixed-count method against the same measured
 workload.
 
 The reference budget is the mean time for 41-mode Birk-Song and Diethelm. A
-workload includes spectrum setup and 512 static-memory updates over 256 scalar
+workload includes spectrum setup and 512 recurrence updates over 256 scalar
 field values at each of the three fractional orders. Each fixed-count method
 uses the valid total mode count with the nearest median runtime. For
 `SumOfExponentials`, the requested tolerance is selected from a logarithmic
 sequence and its derived spectrum is timed in the same workload. The legend
 reports every selected count and measured cost ratio.
 
-This comparison uses $0.1\leq t\leq10$. Over that representative interval the
-derived sum-of-exponentials spectrum fits the same moderate work budget, while
-Birk-Song and Diethelm remain above floating-point saturation for enough of the
-range to compare errors above the machine-precision plateau.
+This comparison uses $0.1\leq t\leq10$. Over that interval the derived
+sum-of-exponentials spectrum fits the same work budget. The Birk-Song and
+Diethelm errors stay above the machine-precision plateau over enough of the
+interval to compare them.
 
 ```{figure} ../_static/benchmarks/diffusive-representation-cost-matched.png
 :alt: Caputo representation errors with mode counts selected for matched computational cost
@@ -102,10 +98,10 @@ so differences in total application runtime will be smaller.
 ### Accuracy across time-memory families
 
 The representation comparison above isolates spectrum error. The end-to-end
-comparison below measures actual
-Firedrake solves for the manufactured solutions $u(t)=t^2$ and
-$u(t)=t^\alpha$ with $\alpha=1/2$, including construction, history updates,
-and linear solves.
+comparison below measures Firedrake solves for the manufactured solutions
+$u(t)=t^2$ and $u(t)=t^\alpha$ with $\alpha=1/2$. The measured time includes
+construction, history updates, and linear solves.
+
 The reference budget is the mean wall time of fixed 100-mode Birk-Song and
 Diethelm 2008 runs. Each run advances 500 timesteps with $\Delta t=0.001$ over
 $0 \leq t \leq 0.5$. Every other family uses the same time grid and is tuned
@@ -113,11 +109,15 @@ only within 0.5 to 2 times that measured budget. The candidate with the
 smaller worst error is then retained. The two reference methods themselves
 remain fixed at 100 modes.
 
-The benchmark varies mode count and scale for fixed spectra, tolerance for the
-sum of exponentials, order and starting corrections for Lubich CQ, and contour
-size and direct window for fast-oblivious CQ. The timestep and physical interval
-remain fixed. These timings cover the complete time-memory method. The earlier
-figure covers quadrature alone.
+The benchmark varies these parameters:
+
+- mode count and scale for the fixed spectra
+- tolerance for the sum of exponentials
+- BDF order and starting corrections for Lubich CQ
+- contour size and direct window for fast-oblivious CQ.
+
+The timestep and physical interval remain fixed. These timings cover the
+complete time-memory method. The earlier figure covers quadrature alone.
 
 ```{figure} ../_static/benchmarks/time-memory-family-cost-matched.png
 :alt: Smooth and weakly singular errors, actual runtime, and field storage for all time-memory families at matched cost
@@ -153,9 +153,9 @@ sequence for every operator family.
 ### Tolerance-driven exponential sums
 
 `SumOfExponentials` appears in the shared comparisons with a mode count derived
-from its requested interval and tolerance. The study below isolates that
-control by tightening the absolute kernel target on a fixed interval and
-recording the verified error, derived storage, and construction cost.
+from its requested interval and tolerance. The study below tightens the
+absolute kernel target on a fixed interval. It records the verified error, the
+derived storage, and the construction cost.
 
 ```{figure} ../_static/benchmarks/sum-of-exponentials-refinement.png
 :alt: Jiang sum-of-exponentials error, mode count, and construction time
@@ -171,8 +171,9 @@ the requested target for each tested fractional order.
 The application study uses two different PDEs. The thermal problem is a
 moving heat source on a torus. The Caputo-Wismer problem is a wave travelling
 through a layered skull geometry with an absorbing exterior boundary. Each
-study changes the mesh size $h$, timestep $\Delta t$, or number of diffusive
-nodes $L$ while holding the other two fixed.
+study changes the mesh size $h$, the timestep $\Delta t$, or the number of
+memory modes $L$ and holds the other two fixed. The figures label $L$
+"diffusive nodes".
 
 <div class="doc-figure-grid">
   <figure>
@@ -187,7 +188,7 @@ nodes $L$ while holding the other two fixed.
   <figure>
     <a href="../_static/benchmarks/time-fractional-scaling-steady.png">
       <img src="../_static/benchmarks/time-fractional-scaling-steady.png"
-           alt="Fractional time stepping steady timings">
+           alt="Fractional time stepping timings per step">
     </a>
     <figcaption>Mesh refinement raises the cost of each step. Increasing $L$
     adds memory work, while changing $\Delta t$ has no systematic effect on
@@ -199,16 +200,15 @@ The timestep still has a direct effect on total runtime. Halving $\Delta t$
 approximately doubles the number of steps needed to cover the same physical
 duration, even when the cost of each step is unchanged.
 
-For a field with $N$ degrees of freedom and one fractional term, static
-memory stores $LN$ mode values. Doubling $L$ therefore doubles that memory
+For a field with $N$ degrees of freedom and one fractional term, the
+recurrence stores $LN$ mode values. Doubling $L$ therefore doubles that memory
 state. Multiple fractional terms contribute their own mode fields. See
 {ref}`memory-storage` for the storage requirements of the other formulations
 and spatial operators.
 
 ## Spatial fractional operators
 
-The spatial results separate three effects that should be refined
-independently:
+The spatial results separate three effects. Refine each one independently:
 
 1. the finite-element mesh
 2. the internal approximation used to apply the nonlocal operator
@@ -264,21 +264,14 @@ problems.
 The spectral operator pays for shifted elliptic solvers during setup and then
 reuses them. A tighter sinc target adds shifts, so setup grows more strongly
 than a cached application. The Riesz action evaluates a nonlocal integral, so
-both mesh refinement and higher target quadrature increase repeated work
-substantially. The two operators solve different boundary and exterior
-problems, so choose the realization the model needs first and compare timings
-after.
+both mesh refinement and a higher target quadrature degree increase the
+repeated work. The two operators solve different problems. Choose the operator
+that the model needs ({ref}`spectral-vs-riesz`), then compare timings.
 
 ### Riesz storage and reuse
 
-The three Riesz backends apply the same Galerkin operator with different
-storage and reuse strategies.
-
-| Backend | Construction and storage | Repeated application | Intended use |
-| --- | --- | --- | --- |
-| Matrix-free | No dense nonlocal matrix | Recomputes the integral action | General use and problems where dense storage is unacceptable |
-| H-matrix | Builds dense near blocks and compressed far blocks | Reuses the compressed representation | Repeated applications and larger problems where setup can be amortized |
-| Dense | Builds and stores all weak entries | Very cheap after assembly | Reference calculations on small problems |
+The three Riesz backends apply the same Galerkin operator. They differ in
+storage and reuse ({ref}`riesz-backends`).
 
 ```{figure} ../_static/benchmarks/riesz-backend-comparison.png
 :alt: Riesz backend timing, accuracy, and storage comparison
@@ -286,20 +279,25 @@ storage and reuse strategies.
 :target: ../_static/benchmarks/riesz-backend-comparison.png
 
 Application time, construction time, agreement with dense assembly, and
-hierarchical storage at seven separated-patch problem sizes.
+hierarchical storage at seven separated-patch problem sizes. The driver uses
+the `ordinary` target rule at degree 2 and `source_evaluation="endpoint"`. The
+defaults of `RieszFractionalLaplacian` are the `boundary` rule at degree 6 and
+`source_evaluation="hybrid"`. Each application time is the median of five
+single calls.
 ```
 
 Matrix-free agrees with dense assembly to floating-point precision in this
-study. The H-matrix error follows from compression and remains below
-$10^{-5}$ for the tested compression tolerance of $10^{-3}$ with target
-quadrature degree 2 and leaf size 4. Its repeated action is much cheaper
-than recomputing the matrix-free integral. At these sizes its construction
-costs more than dense assembly: dense assembly and the matrix-free action
-sweep the cell pairs in large kernel batches, while the adaptive cross
-approximation samples rows and columns one at a time, so the H-matrix only
-pays off where dense storage does not fit or the operator is applied many
-times. The crossover depends on problem geometry, tolerance, mesh size, and
-how often the operator is applied.
+study. The H-matrix error follows from compression. It remains below
+$10^{-5}$ for a compression tolerance of $10^{-3}$, target quadrature degree 2,
+and leaf size 4. Its repeated action is cheaper than recomputing the
+matrix-free integral.
+
+At these sizes its construction costs more than dense assembly. Dense assembly
+and the matrix-free action sweep the cell pairs in large kernel batches. The
+adaptive cross approximation samples rows and columns one at a time. The
+H-matrix therefore pays off only where dense storage does not fit or the
+operator is applied many times. The crossover depends on problem geometry,
+tolerance, mesh size, and how often the operator is applied.
 
 (memory-storage)=
 ## Storage

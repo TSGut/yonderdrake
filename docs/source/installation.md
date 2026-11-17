@@ -8,8 +8,7 @@ Then install Yonderdrake into that environment:
 python -m pip install yonderdrake
 ```
 
-Install the plotting dependencies at the same time if you want to generate
-gallery media:
+To generate gallery media, install the plotting dependencies as well:
 
 ```console
 python -m pip install 'yonderdrake[visual]'
@@ -25,8 +24,8 @@ Confirm that the active interpreter sees Yonderdrake:
 python -c "import yonderdrake"
 ```
 
-The demo scripts live in the repository rather than the installed package, so
-clone it to run those:
+The demo scripts are in the repository, not in the installed package. Clone
+the repository to run them:
 
 ```console
 git clone https://github.com/TSGut/yonderdrake.git
@@ -34,7 +33,6 @@ cd yonderdrake
 python demos/fractional_time/caputo_relaxation.py
 ```
 
-The [caputo_relaxation.py](https://github.com/TSGut/yonderdrake/blob/main/demos/fractional_time/caputo_relaxation.py)
-command finishes with a value near `u(1.00) = 0.414` and should report zero solver
-failures. If Python cannot import Firedrake or Yonderdrake, check that
+The script prints a value near `u(1.00) = 0.41377` and solver statistics with
+`'failures': 0`. If Python cannot import Firedrake or Yonderdrake, check that
 installation and execution use the same activated environment.

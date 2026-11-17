@@ -52,17 +52,21 @@ def main() -> None:
     if mesh.comm.rank == 0:
         args.checkpoint.parent.mkdir(parents=True, exist_ok=True)
     mesh.comm.barrier()
+    # [docs-begin save]
     u, t, dt, stepper = make_stepper(mesh, 1.0)
     stepper.advance()
     t.assign(t + dt)
 
     with CheckpointFile(str(args.checkpoint), "w", comm=mesh.comm) as checkpoint:
         stepper.save_checkpoint(checkpoint)
+    # [docs-end save]
 
+    # [docs-begin restore]
     with CheckpointFile(str(args.checkpoint), "r", comm=COMM_WORLD) as checkpoint:
         restarted_mesh = checkpoint.load_mesh("restart_mesh")
         u, t, dt, stepper = make_stepper(restarted_mesh, 0.0)
         stepper.load_checkpoint(checkpoint)
+    # [docs-end restore]
 
     stepper.advance()
     t.assign(t + dt)

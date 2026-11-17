@@ -47,12 +47,41 @@ def _positive_finite(value: Any, name: str) -> float:
 
 
 class SineDiffusive:
-    """Sine diffusive representation of Khosravian-Arab and Dehghan.
+    """Select the sine diffusive representation of Khosravian-Arab and Dehghan.
 
-    Warning:
-        This undamped, slowly convergent representation is provided for
-        literature comparison. Use a positive-rate representation for routine
-        simulations.
+    Each memory mode is an undamped oscillator with a position field and a
+    velocity field (:ref:`sine-diffusive-oscillators`). The class exists for
+    comparison with the literature. Its error decays slowly with ``num_modes``,
+    and old error does not decay in time.
+
+    Parameters
+    ----------
+    num_modes : int
+        The number of memory modes, from 1 through 16,384. The stepper stores
+        two fields for each memory mode of each marker.
+
+    Attributes
+    ----------
+    num_modes : int
+        The number of memory modes.
+
+    Raises
+    ------
+    TypeError
+        If ``num_modes`` is not an integer.
+    ValueError
+        If ``num_modes`` is below 1 or above 16,384.
+
+    Warns
+    -----
+    ModeCountAdvisoryWarning
+        If ``num_modes`` exceeds 128.
+
+    Notes
+    -----
+    The formulation of this class is :class:`~yonderdrake.Oscillator`.
+    :func:`~yonderdrake.TimeMemoryStepper` rejects every other formulation and
+    an :func:`~yonderdrake.ExponentialMemory` marker with it.
     """
 
     _name = "SineDiffusive"
@@ -70,7 +99,25 @@ class SineDiffusive:
         self.num_modes = num_modes
 
     def spectrum(self, alpha: float) -> OscillatorSpectrum:
-        """Construct the generalized Gauss-Laguerre oscillator spectrum."""
+        r"""Return the frequencies and weights of the memory modes for one order.
+
+        Parameters
+        ----------
+        alpha : float
+            The order :math:`\alpha`, with :math:`0 < \alpha < 1`.
+
+        Returns
+        -------
+        ~yonderdrake.time.representations.core.OscillatorSpectrum
+            The frequencies in increasing order, the weights, and the metadata.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is not a real number.
+        ValueError
+            If ``alpha`` lies outside :math:`(0, 1)`.
+        """
         order = _validate_alpha(alpha)
         frequencies, weights = _laguerre_nodes_and_unweighted_weights(
             self.num_modes,
@@ -96,7 +143,27 @@ class SineDiffusive:
         return OscillatorSpectrum(frequencies, weights, metadata)
 
     def describe(self, alpha: float | None = None) -> dict[str, Any]:
-        """Describe the configuration or one generated spectrum."""
+        r"""Return the settings of the representation as a dictionary.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            An order :math:`\alpha`. When given, the dictionary is the metadata of
+            ``spectrum(alpha)``, which includes the quadrature nodes.
+
+        Returns
+        -------
+        dict
+            The settings. The stepper stores ``describe(alpha)`` in a checkpoint and
+            compares it with its own representation on restore.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is given and is not a real number.
+        ValueError
+            If ``alpha`` is given and lies outside :math:`(0, 1)`.
+        """
         if alpha is not None:
             return dict(self.spectrum(alpha).metadata)
         return {
@@ -110,7 +177,37 @@ class SineDiffusive:
 
 
 class SumOfExponentials:
-    """Tolerance-driven positive sum of exponentials from Jiang et al."""
+    """Select memory modes from an error target on a declared time interval.
+
+    The class derives the number of memory modes from the accuracy and the
+    time range (:ref:`diffusive-representations`). The number differs between
+    orders. ``spectrum(alpha).metadata['num_modes']`` reports it.
+
+    Parameters
+    ----------
+    target_error : float
+        The target for the absolute error of the kernel approximation on
+        ``[min_step, t_final]``, finite and positive.
+    t_final : float
+        The length of the time interval of the run, finite and positive.
+    min_step : float
+        The smallest timestep of the run, finite, positive, and at most
+        ``t_final``.
+
+    Raises
+    ------
+    TypeError
+        If an argument is not a real number.
+    ValueError
+        If an argument is not finite and positive, or if ``min_step`` exceeds
+        ``t_final``.
+
+    Notes
+    -----
+    The stepper raises :class:`ValueError` at a step with ``dt`` below
+    ``min_step``. It raises the same error at a step that ends more than
+    ``t_final`` after the initial time.
+    """
 
     _name = "SumOfExponentials"
     _reference = "doi:10.4208/cicp.OA-2016-0136"
@@ -160,7 +257,32 @@ class SumOfExponentials:
         return maximum_power_error, maximum_caputo_error
 
     def spectrum(self, alpha: float) -> DiffusiveSpectrum:
-        """Construct the positive spectrum on the declared time interval."""
+        r"""Return the rates and weights of the memory modes for one order.
+
+        Parameters
+        ----------
+        alpha : float
+            The order :math:`\alpha`, with :math:`0 < \alpha < 1`.
+
+        Returns
+        -------
+        ~yonderdrake.time.representations.core.DiffusiveSpectrum
+            The rates in increasing order, the weights, and the metadata. The
+            metadata holds ``'num_modes'`` and the achieved kernel errors.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is not a real number.
+        ValueError
+            If ``alpha`` lies outside :math:`(0, 1)`.
+        ValueError
+            If ``target_error`` is below float64 precision for the time interval,
+            or if the construction does not reach ``target_error``.
+        ValueError
+            If the ratio of ``min_step`` to ``t_final`` is too small for finite
+            rates.
+        """
         order = _validate_alpha(alpha)
         beta = 1.0 + order
         time_ratio = self._min_step / self._t_final
@@ -308,7 +430,27 @@ class SumOfExponentials:
         return DiffusiveSpectrum(rates, weights, metadata)
 
     def describe(self, alpha: float | None = None) -> dict[str, Any]:
-        """Describe the requested interval or one generated spectrum."""
+        r"""Return the settings of the representation as a dictionary.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            An order :math:`\alpha`. When given, the dictionary is the metadata of
+            ``spectrum(alpha)``, which includes the quadrature nodes.
+
+        Returns
+        -------
+        dict
+            The settings. The stepper stores ``describe(alpha)`` in a checkpoint and
+            compares it with its own representation on restore.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is given and is not a real number.
+        ValueError
+            If ``alpha`` is given and ``spectrum(alpha)`` raises this error.
+        """
         if alpha is not None:
             return dict(self.spectrum(alpha).metadata)
         return {
@@ -408,11 +550,38 @@ def _laguerre_nodes_and_unweighted_weights(
 
 
 class YuanAgrawal:
-    """Original Yuan-Agrawal Gauss-Laguerre diffusive spectrum.
+    """Select the Gauss-Laguerre memory modes of Yuan and Agrawal (2002).
 
-    Warning:
-        Provided for literature comparison. It converges more slowly in the
-        mode count than :class:`BirkSong` or :class:`Diethelm2008`.
+    The class exists for comparison with the literature. Its error decays more
+    slowly with ``num_modes`` than the error of :class:`~yonderdrake.BirkSong`
+    (:ref:`diffusive-representations`).
+
+    Parameters
+    ----------
+    num_modes : int
+        The number of memory modes, from 1 through 16,384.
+    rate_scale : float, default 1.0
+        A positive factor that multiplies every rate. The weights change with
+        it, so the modes approximate the same kernel on a shifted rate range.
+
+    Attributes
+    ----------
+    num_modes : int
+        The number of memory modes.
+
+    Raises
+    ------
+    TypeError
+        If ``num_modes`` is not an integer, or if ``rate_scale`` is not a real
+        number.
+    ValueError
+        If ``num_modes`` is below 1 or above 16,384, or if ``rate_scale`` is
+        not finite and positive.
+
+    Warns
+    -----
+    ModeCountAdvisoryWarning
+        If ``num_modes`` exceeds 2,048.
     """
 
     _name = "YuanAgrawal"
@@ -434,7 +603,25 @@ class YuanAgrawal:
         )
 
     def spectrum(self, alpha: float) -> DiffusiveSpectrum:
-        """Generate the original squared-node Gauss-Laguerre spectrum."""
+        r"""Return the rates and weights of the memory modes for one order.
+
+        Parameters
+        ----------
+        alpha : float
+            The order :math:`\alpha`, with :math:`0 < \alpha < 1`.
+
+        Returns
+        -------
+        ~yonderdrake.time.representations.core.DiffusiveSpectrum
+            The rates in increasing order, the weights, and the metadata.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is not a real number.
+        ValueError
+            If ``alpha`` lies outside :math:`(0, 1)`.
+        """
         order = _validate_alpha(alpha)
         nodes, effective_weights = _laguerre_nodes_and_unweighted_weights(
             self.num_modes
@@ -463,7 +650,27 @@ class YuanAgrawal:
         return DiffusiveSpectrum(rates, weights, metadata)
 
     def describe(self, alpha: float | None = None) -> dict[str, Any]:
-        """Describe the configuration or one generated spectrum."""
+        r"""Return the settings of the representation as a dictionary.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            An order :math:`\alpha`. When given, the dictionary is the metadata of
+            ``spectrum(alpha)``, which includes the quadrature nodes.
+
+        Returns
+        -------
+        dict
+            The settings. The stepper stores ``describe(alpha)`` in a checkpoint and
+            compares it with its own representation on restore.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is given and is not a real number.
+        ValueError
+            If ``alpha`` is given and lies outside :math:`(0, 1)`.
+        """
         if alpha is not None:
             return dict(self.spectrum(alpha).metadata)
         return {
@@ -478,17 +685,61 @@ class YuanAgrawal:
 
 
 class Diethelm2022:
-    """Diethelm's 2022 real-line representation under a selectable quadrature.
+    """Select the log-rate memory modes of Diethelm (2022).
 
-    ``quadrature`` selects the published Gauss-Laguerre construction or a
-    truncated composite trapezoidal, composite Simpson, or Gauss-Legendre
-    rule. Gauss-Laguerre requires an even ``num_modes`` because each node
-    produces two modes. Simpson quadrature requires an odd ``num_modes``.
-    The truncation controls apply only to the three truncated rules.
+    The class exists for comparison with the literature
+    (:ref:`diffusive-representations`). ``quadrature`` selects the published
+    Gauss-Laguerre rule or a rule on a truncated interval of the log-rate axis.
 
-    Warning:
-        Provided for literature comparison. It is more sensitive to mode
-        count, time range, and scaling than BirkSong or Diethelm2008.
+    Parameters
+    ----------
+    num_modes : int
+        The number of memory modes, from 3 through 65,536. ``'simpson'``
+        requires an odd number and ``'gauss-laguerre'`` an even number.
+    quadrature : str, default 'trapezoidal'
+        The quadrature rule: ``'trapezoidal'``, ``'simpson'`` or
+        ``'gauss-legendre'`` on a truncated interval of the log-rate axis, or
+        ``'gauss-laguerre'``.
+    target_error : float, default 1.0e-8
+        The target for the estimated error bound of a truncated rule. It
+        selects the truncation radius when ``truncation_radius`` is omitted.
+    decay_scale : float, default 1.0
+        A positive factor in the estimated bound of the truncated tails.
+    truncation_radius : float, optional
+        The half-width of the truncated interval of the log-rate axis, finite
+        and positive.
+    rate_scale : float, default 1.0
+        A positive factor that multiplies every rate of a truncated rule. The
+        weights change with it.
+
+    Attributes
+    ----------
+    num_modes : int
+        The number of memory modes.
+
+    Raises
+    ------
+    TypeError
+        If ``num_modes`` is not an integer, or if ``target_error``,
+        ``decay_scale``, ``truncation_radius`` or ``rate_scale`` is not a real
+        number.
+    ValueError
+        If ``num_modes`` is below 3 or above 65,536, or has the wrong parity
+        for ``quadrature``.
+    ValueError
+        If ``quadrature`` is not one of the four names.
+    ValueError
+        If ``target_error``, ``decay_scale``, ``truncation_radius`` or
+        ``rate_scale`` is not finite and positive.
+    ValueError
+        If ``quadrature`` is ``'gauss-laguerre'`` and ``truncation_radius`` is
+        given, or ``target_error``, ``decay_scale`` or ``rate_scale`` differs
+        from its default.
+
+    Warns
+    -----
+    ModeCountAdvisoryWarning
+        If ``num_modes`` exceeds 16,385.
     """
 
     _name = "Diethelm2022"
@@ -714,7 +965,30 @@ class Diethelm2022:
         return DiffusiveSpectrum(rates, weights, metadata)
 
     def spectrum(self, alpha: float) -> DiffusiveSpectrum:
-        """Generate positive modes for the selected quadrature."""
+        r"""Return the rates and weights of the memory modes for one order.
+
+        Parameters
+        ----------
+        alpha : float
+            The order :math:`\alpha`, with :math:`0 < \alpha < 1`.
+
+        Returns
+        -------
+        ~yonderdrake.time.representations.core.DiffusiveSpectrum
+            The rates in increasing order, the weights, and the metadata. For a
+            truncated rule, the metadata holds the truncation radius and the
+            estimated error bounds.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is not a real number.
+        ValueError
+            If ``alpha`` lies outside :math:`(0, 1)`.
+        ValueError
+            If a rate or a weight is not a finite positive float64 number for this
+            ``alpha``.
+        """
         order = _validate_alpha(alpha)
         if self._quadrature == "gauss-laguerre":
             return self._gauss_laguerre_spectrum(order)
@@ -815,7 +1089,27 @@ class Diethelm2022:
         return DiffusiveSpectrum(rates, weights, metadata)
 
     def describe(self, alpha: float | None = None) -> dict[str, Any]:
-        """Describe the configuration or one ordered spectrum."""
+        r"""Return the settings of the representation as a dictionary.
+
+        Parameters
+        ----------
+        alpha : float, optional
+            An order :math:`\alpha`. When given, the dictionary is the metadata of
+            ``spectrum(alpha)``, which includes the quadrature nodes.
+
+        Returns
+        -------
+        dict
+            The settings. The stepper stores ``describe(alpha)`` in a checkpoint and
+            compares it with its own representation on restore.
+
+        Raises
+        ------
+        TypeError
+            If ``alpha`` is given and is not a real number.
+        ValueError
+            If ``alpha`` is given and ``spectrum(alpha)`` raises this error.
+        """
         if alpha is not None:
             return dict(self.spectrum(alpha).metadata)
         gauss_laguerre = self._quadrature == "gauss-laguerre"

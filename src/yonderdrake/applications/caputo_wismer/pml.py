@@ -30,7 +30,33 @@ def _bounds(values: Any, dimension: int, name: str) -> tuple[tuple[float, float]
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CaputoWismerPML:
-    """Directional damping fields for a time-domain acoustic PML."""
+    """Hold the damping fields of a perfectly matched layer (PML).
+
+    Build the object with :meth:`box` and pass it as ``pml`` to
+    :class:`~yonderdrake.applications.CaputoWismerModel`. The object stores
+    each parameter as an attribute of the same name. Every parameter is
+    keyword-only.
+
+    Parameters
+    ----------
+    damping : tuple of ufl.core.expr.Expr
+        One damping field for each axis of the mesh. A field is zero outside
+        the layer.
+    outer_boundary : bool, default True
+        ``True`` sets the pressure to zero on the boundary of the mesh.
+    interior_bounds : tuple of tuple of float, optional
+        The lower and upper bound of the region without damping on each axis.
+        :meth:`box` records it, and the model ignores it.
+    reflection : float, optional
+        The reflection target of :meth:`box`. The model ignores it.
+    polynomial_order : int, optional
+        The polynomial order of :meth:`box`. The model ignores it.
+
+    Notes
+    -----
+    The class checks no value. The model raises ``ValueError`` when the number
+    of damping fields differs from the dimension of the mesh.
+    """
 
     damping: tuple[Any, ...]
     outer_boundary: bool = True
@@ -50,7 +76,59 @@ class CaputoWismerPML:
         outer_bounds: Any = None,
         outer_boundary: bool = True,
     ) -> CaputoWismerPML:
-        """Construct polynomial PML profiles around an interior box."""
+        r"""Build a layer between an interior box and the outer box of the mesh.
+
+        On each axis, the damping at the distance :math:`d` into a layer of width
+        :math:`w` is :math:`\sigma_{\max}(d/w)^p`, with
+        :math:`\sigma_{\max} = -(p + 1)\,c\,\ln R / (2w)`. Here :math:`c` is
+        ``reference_speed``, :math:`R` is ``reflection`` and :math:`p` is
+        ``polynomial_order``.
+
+        Parameters
+        ----------
+        mesh : object
+            A Firedrake mesh in 2D or 3D that extends beyond the interior box on
+            every side.
+        interior_bounds : sequence of sequence of float
+            The lower and upper bound of the interior box on each axis: finite
+            values of shape ``(dimension, 2)``. The damping is zero inside the box.
+        reference_speed : float
+            The wave speed in the layer, finite and positive.
+        reflection : float, default 1e-6
+            The reflection target :math:`R`, in the open interval :math:`(0, 1)`.
+            A smaller value gives a stronger damping.
+        polynomial_order : int, default 3
+            The order :math:`p` of the damping profile, at least 1.
+        outer_bounds : sequence of sequence of float, optional
+            The lower and upper bound of the outer box on each axis. The default is
+            the bounding box of the mesh.
+        outer_boundary : bool, default True
+            ``True`` sets the pressure to zero on the boundary of the mesh.
+
+        Returns
+        -------
+        ~yonderdrake.applications.CaputoWismerPML
+            The layer.
+
+        Raises
+        ------
+        RuntimeError
+            If Firedrake is not installed.
+        NotImplementedError
+            If the mesh is neither 2D nor 3D.
+        TypeError
+            If ``reference_speed`` or ``reflection`` is not a real number.
+        ValueError
+            If ``interior_bounds`` or ``outer_bounds`` does not have the stated
+            shape, holds a value that is not finite, or holds an interval without
+            positive width.
+        ValueError
+            If ``reference_speed`` is not finite and positive, if ``reflection`` is
+            outside the open interval :math:`(0, 1)`, or if ``polynomial_order`` is
+            not a positive ``int``.
+        ValueError
+            If the interior box touches or exceeds the outer box on a side.
+        """
         try:
             import firedrake as fd
             from mpi4py import MPI

@@ -281,7 +281,21 @@ class _FastCQHistory:
 
 
 class FastObliviousCQStepper(FullHistoryStepper):
-    """Advance time-derivative markers with dyadic fast-and-oblivious CQ histories."""
+    """Advance ``u`` with fast and oblivious convolution quadrature.
+
+    :func:`~yonderdrake.TimeMemoryStepper` returns this class for
+    :class:`~yonderdrake.FastObliviousCQ`. The class has the attributes and the
+    methods of :class:`~yonderdrake.time.full_history.FullHistoryStepper`, with
+    these differences:
+
+    - The stepper keeps the most recent increments and compresses the older
+      history, so :attr:`history` holds the recent increments only.
+    - The class requires a uniform timestep: ``advance()`` raises
+      :class:`ValueError` when ``dt`` differs from the first step.
+    - ``advance()`` raises :class:`RuntimeError` after
+      :attr:`FastObliviousCQ.max_steps <yonderdrake.FastObliviousCQ.max_steps>`
+      accepted steps.
+    """
 
     representation: FastObliviousCQ
 
@@ -338,6 +352,36 @@ class FastObliviousCQStepper(FullHistoryStepper):
         return target
 
     def advance(self) -> None:
+        """Solve for ``u`` at the end of the step and update the compressed history.
+
+        The step starts at the current value of ``t`` and has the length of the
+        current value of ``dt``. The method leaves ``t`` unchanged. Assign
+        ``t + dt`` to ``t`` after the call.
+
+        Raises
+        ------
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. The expected
+            time is the end of the last accepted step, or the initial time before
+            the first step.
+        RuntimeError
+            If the ``alpha`` of a marker changed after construction.
+        TypeError
+            If ``dt`` is not a real number.
+        ValueError
+            If ``t`` is not finite, or if ``dt`` is not finite and positive.
+        ValueError
+            If ``t + dt`` is not a finite number above ``t``, or if ``dt`` differs
+            from the first step.
+        RuntimeError
+            If the stepper already accepted ``max_steps`` steps.
+
+        Notes
+        -----
+        When the nonlinear solve fails, the method restores ``u`` and keeps the
+        memory of the last accepted step. It then raises the exception of the
+        solver again. ``solver_stats()['failures']`` counts these calls.
+        """
         if self._read_alphas() != self.alphas:
             raise RuntimeError(
                 "changing alpha after construction is unsupported; rebuild the stepper"
@@ -368,6 +412,10 @@ class FastObliviousCQStepper(FullHistoryStepper):
 
     @property
     def history(self) -> tuple[Any, ...]:
+        """Copies of the recent increments of ``u`` that the stepper keeps exactly.
+
+        The tuple holds at most ``direct_steps`` increments for each marker.
+        """
         fields = []
         for term, history in enumerate(self._fast_histories):
             for index, values in history.recent:
@@ -380,6 +428,33 @@ class FastObliviousCQStepper(FullHistoryStepper):
         return tuple(fields)
 
     def solver_stats(self) -> dict[str, Any]:
+        """Return the counters and the storage figures of the stepper.
+
+        Returns
+        -------
+        dict
+            A new dictionary with these keys:
+
+            ``'solves'``
+                The number of accepted steps.
+            ``'failures'``
+                The number of ``advance()`` calls whose nonlinear solve failed.
+            ``'nonlinear_iterations'``, ``'linear_iterations'``
+                The iteration totals of the accepted steps.
+            ``'num_fractional_terms'``
+                The number of markers in the residual.
+            ``'history_steps'``
+                The number of accepted steps.
+            ``'stored_history_fields'``
+                The number of stored real arrays that have the size of ``u``.
+            ``'last_step_size'``
+                The ``dt`` of the last step, or ``None`` before the first step.
+            ``'history_method'``
+                The text ``'fast-oblivious-bdf1'``.
+            ``'work_class'``, ``'storage_class'``
+                The growth of the work and of the storage with the step count
+                :math:`N`, as text.
+        """
         stored = sum(history.field_storage() for history in self._fast_histories)
         return {
             "solves": self._solve_count,
@@ -396,6 +471,26 @@ class FastObliviousCQStepper(FullHistoryStepper):
         }
 
     def reset(self, u0: Any, t0: Any = None) -> None:
+        """Start a new run from a new initial state.
+
+        The method assigns ``u0`` to ``u`` and discards the stored history. The
+        current time becomes the lower limit of every marker. The counters of
+        :meth:`solver_stats` return to zero, and the next step can use a new
+        ``dt``.
+
+        Parameters
+        ----------
+        u0 : firedrake.Function or float
+            The new initial state, a value that ``u.assign`` accepts.
+        t0 : float, optional
+            The new initial time. The method assigns it to ``t``. When omitted,
+            the current value of ``t`` is the initial time.
+
+        Raises
+        ------
+        TypeError
+            If ``t0`` is given and ``t`` is not a :class:`~firedrake.constant.Constant`.
+        """
         if t0 is not None:
             self._require_assignable_time("t")
         self.u.assign(u0)
@@ -456,6 +551,24 @@ class FastObliviousCQStepper(FullHistoryStepper):
         return payload
 
     def checkpoint_state(self) -> dict[str, Any]:
+        """Return the state of the stepper as a dictionary.
+
+        The dictionary holds the settings of the stepper, ``t``, ``dt`` and the
+        counters. It also holds the values of ``u`` and of the memory that this MPI
+        rank owns. :meth:`restore_checkpoint` restores it. Use
+        :meth:`save_checkpoint` to write a file (:doc:`/examples/checkpointing`).
+
+        Returns
+        -------
+        dict
+            A new dictionary of numbers, strings, lists and tuples.
+
+        Raises
+        ------
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. Assign
+            ``t + dt`` to ``t`` after ``advance()`` before the call.
+        """
         payload = self._checkpoint_metadata()
         payload.update(
             {
@@ -510,6 +623,29 @@ class FastObliviousCQStepper(FullHistoryStepper):
         return fields
 
     def save_checkpoint(self, checkpoint: Any, *, name: str = "state") -> None:
+        """Save the state of the stepper in a Firedrake checkpoint file.
+
+        The file stores ``u``, the memory, ``t``, ``dt``, the counters and the
+        settings of the stepper (:doc:`/examples/checkpointing`). Call the method
+        on all MPI ranks.
+
+        Parameters
+        ----------
+        checkpoint : firedrake.CheckpointFile
+            A file that is open for writing on the communicator of the mesh.
+        name : str, default 'state'
+            The name of the state in the file. It starts with a letter and holds
+            letters, digits and underscores only.
+
+        Raises
+        ------
+        ValueError
+            If ``name`` is not a valid name, or if the file already holds a state
+            with this name.
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. Assign
+            ``t + dt`` to ``t`` after ``advance()`` before the call.
+        """
         save_checkpoint_file(
             checkpoint,
             name=name,
@@ -518,6 +654,31 @@ class FastObliviousCQStepper(FullHistoryStepper):
         )
 
     def load_checkpoint(self, checkpoint: Any, *, name: str = "state") -> None:
+        """Load a state that :meth:`save_checkpoint` wrote.
+
+        Build the stepper on the mesh that ``checkpoint.load_mesh`` returns, with
+        the residual and the settings of the saved stepper
+        (:doc:`/examples/checkpointing`). The method assigns the stored time and
+        timestep to ``t`` and ``dt``. Call it on all MPI ranks.
+
+        Parameters
+        ----------
+        checkpoint : firedrake.CheckpointFile
+            A file that is open for reading.
+        name : str, default 'state'
+            The name of the state in the file.
+
+        Raises
+        ------
+        TypeError
+            If ``t`` or ``dt`` is not a :class:`~firedrake.constant.Constant`.
+        ValueError
+            If ``name`` is not a valid name, or if the file holds no state with
+            this name.
+        ValueError
+            If the state does not match the stepper. :meth:`restore_checkpoint`
+            lists the conditions. The stepper stays unchanged.
+        """
         metadata, _ = inspect_checkpoint_file(checkpoint, name=name)
         layouts = metadata.get("history_layouts")
         if not isinstance(layouts, list):
@@ -621,6 +782,30 @@ class FastObliviousCQStepper(FullHistoryStepper):
         self.restore_checkpoint(state)
 
     def restore_checkpoint(self, state: dict[str, Any]) -> None:
+        """Restore a state that :meth:`checkpoint_state` returned.
+
+        The method assigns the stored time and timestep to ``t`` and ``dt``. The
+        next ``advance()`` builds a new nonlinear solver.
+
+        Parameters
+        ----------
+        state : dict
+            The dictionary from ``checkpoint_state()`` of a stepper with the same
+            markers, representation and formulation, on the same mesh partition.
+
+        Raises
+        ------
+        TypeError
+            If ``t`` or ``dt`` is not a :class:`~firedrake.constant.Constant`.
+        ValueError
+            If the markers, the values of ``alpha``, the
+            representation or the formulation of the state differ from the stepper.
+        ValueError
+            If a stored array does not have the local size of its field, or if a
+            stored memory value is not finite.
+        ValueError
+            If the step counts of the stored memory and of the counters differ.
+        """
         self._require_assignable_time("t", "dt")
         representations = validate_stepper_metadata(
             state,

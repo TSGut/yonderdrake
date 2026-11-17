@@ -49,7 +49,27 @@ from yonderdrake.time.representations import (
 
 
 class _ModalStepper(StepperLifecycle):
-    """Eliminated-recurrence stepper: one physical field plus its memory modes."""
+    """Advance ``u`` and the memory modes of every marker.
+
+    :func:`~yonderdrake.TimeMemoryStepper` returns this class for a
+    positive-rate representation with :class:`~yonderdrake.Recurrence`, and for
+    :class:`~yonderdrake.SineDiffusive`. It also returns this class for a
+    residual with only :func:`~yonderdrake.ExponentialMemory` markers.
+    Construct it with :func:`~yonderdrake.TimeMemoryStepper`, which documents
+    the arguments.
+
+    Attributes
+    ----------
+    F, representation, t, dt, u, bcs
+        The arguments of :func:`~yonderdrake.TimeMemoryStepper`.
+    formulation : ~yonderdrake.Recurrence or ~yonderdrake.Oscillator
+        The formulation in use.
+    parameters : tuple of float
+        The ``alpha`` or ``decay_rate`` of each marker.
+    spectra : tuple
+        The rates and weights of the memory modes of each marker, in the order
+        of ``parameters``.
+    """
 
     def __init__(
         self,
@@ -508,7 +528,35 @@ class _ModalStepper(StepperLifecycle):
         return self._prepare_recurrence_step(step_size)
 
     def advance(self) -> None:
-        """Solve for the next state and atomically commit all modal states."""
+        """Solve for ``u`` at the end of the step and update the memory modes.
+
+        The step starts at the current value of ``t`` and has the length of the
+        current value of ``dt``. The method leaves ``t`` unchanged. Assign
+        ``t + dt`` to ``t`` after the call. ``dt`` can differ from the
+        previous step.
+
+        Raises
+        ------
+        RuntimeError
+            If ``t`` differs from the time that the stepper expects. The expected
+            time is the end of the last accepted step, or the initial time before
+            the first step.
+        RuntimeError
+            If the ``alpha`` or ``decay_rate`` of a marker changed after construction.
+        TypeError
+            If ``dt`` is not a real number.
+        ValueError
+            If ``t`` is not finite, or if ``dt`` is not finite and positive.
+        ValueError
+            With :class:`~yonderdrake.SumOfExponentials`, if ``dt`` is below
+            ``min_step`` or the step ends after ``t_final``.
+
+        Notes
+        -----
+        When the nonlinear solve fails, the method restores ``u`` and keeps the
+        memory of the last accepted step. It then raises the exception of the
+        solver again. ``solver_stats()['failures']`` counts these calls.
+        """
         current_parameters = self._read_parameters()
         if current_parameters != self.parameters:
             if "exponential_memory" not in self._operator_kinds:
@@ -646,14 +694,17 @@ class _ModalStepper(StepperLifecycle):
 
     @property
     def history(self) -> tuple[Any, ...]:
-        """Return defensive copies of the primary memory-mode fields."""
+        """Copies of the memory-mode fields of all markers, as one tuple.
+
+        With :class:`~yonderdrake.Oscillator`, the fields are the positions.
+        """
         return tuple(
             mode.copy(deepcopy=True) for modes in self._mode_groups for mode in modes
         )
 
     @property
     def term_histories(self) -> tuple[tuple[Any, ...], ...]:
-        """Return internal modes grouped by time-memory term."""
+        """Copies of the memory-mode fields, as one tuple for each marker."""
         return tuple(
             tuple(mode.copy(deepcopy=True) for mode in modes)
             for modes in self._mode_groups
@@ -661,7 +712,11 @@ class _ModalStepper(StepperLifecycle):
 
     @property
     def oscillator_velocities(self) -> tuple[Any, ...]:
-        """Return defensive copies of oscillator velocity fields."""
+        """Copies of the velocity fields of all markers, as one tuple.
+
+        The tuple is empty unless the formulation is
+        :class:`~yonderdrake.Oscillator`.
+        """
         return tuple(
             velocity.copy(deepcopy=True)
             for velocities in self._mode_velocity_groups
@@ -670,7 +725,11 @@ class _ModalStepper(StepperLifecycle):
 
     @property
     def term_oscillator_velocities(self) -> tuple[tuple[Any, ...], ...]:
-        """Return oscillator velocities grouped by time-memory term."""
+        """Copies of the velocity fields, as one tuple for each marker.
+
+        The tuple is empty unless the formulation is
+        :class:`~yonderdrake.Oscillator`.
+        """
         return tuple(
             tuple(velocity.copy(deepcopy=True) for velocity in velocities)
             for velocities in self._mode_velocity_groups
@@ -678,10 +737,43 @@ class _ModalStepper(StepperLifecycle):
 
     @property
     def transformed_residual(self) -> Any:
-        """The ordinary UFL residual supplied to Firedrake."""
+        """The UFL residual in ``u`` that the stepper gives to Firedrake.
+
+        Each marker is replaced by its discrete formula at the end of the step.
+        """
         return self._transformed_residual
 
     def solver_stats(self) -> dict[str, Any]:
+        """Return the counters and the storage figures of the stepper.
+
+        Returns
+        -------
+        dict
+            A new dictionary with these keys:
+
+            ``'solves'``
+                The number of accepted steps.
+            ``'failures'``
+                The number of ``advance()`` calls whose nonlinear solve failed.
+            ``'nonlinear_iterations'``, ``'linear_iterations'``
+                The iteration totals of the accepted steps.
+            ``'num_modes'``
+                The number of memory modes of all markers.
+            ``'modes_per_term'``
+                The number of memory modes of each marker, as a tuple.
+            ``'num_time_memory_terms'``
+                The number of markers in the residual.
+            ``'num_fractional_terms'``, ``'num_exponential_memory_terms'``
+                The number of fractional markers and of
+                :func:`~yonderdrake.ExponentialMemory` markers.
+            ``'fields_per_mode'``
+                2 with :class:`~yonderdrake.Oscillator`, otherwise 1.
+            ``'physical_history_fields'``
+                The number of earlier states of ``u`` that the stepper stores: 2
+                for the quadratic interpolant, otherwise 1.
+            ``'last_step_size'``
+                The ``dt`` of the last step, or ``None`` before the first step.
+        """
         num_fractional_terms = sum(
             kind != "exponential_memory" for kind in self._operator_kinds
         )
@@ -701,7 +793,25 @@ class _ModalStepper(StepperLifecycle):
         }
 
     def reset(self, u0: Any, t0: Any = None) -> None:
-        """Reset the physical state and zero every modal field."""
+        """Start a new run from a new initial state.
+
+        The method assigns ``u0`` to ``u`` and sets every memory mode to zero. The
+        current time becomes the lower limit of every marker. The counters of
+        :meth:`solver_stats` return to zero.
+
+        Parameters
+        ----------
+        u0 : firedrake.Function or float
+            The new initial state, a value that ``u.assign`` accepts.
+        t0 : float, optional
+            The new initial time. The method assigns it to ``t``. When omitted,
+            the current value of ``t`` is the initial time.
+
+        Raises
+        ------
+        TypeError
+            If ``t0`` is given and ``t`` is not a :class:`~firedrake.constant.Constant`.
+        """
         if t0 is not None:
             self._require_assignable_time("t")
         self.u.assign(u0)
@@ -759,7 +869,23 @@ class _ModalStepper(StepperLifecycle):
         return payload
 
     def checkpoint_state(self) -> dict[str, Any]:
-        """Return a serializable local-state checkpoint payload."""
+        """Return the state of the stepper as a dictionary.
+
+        The dictionary holds the settings of the stepper, ``t``, ``dt`` and the
+        counters. It also holds the values of ``u`` and of the memory that this MPI
+        rank owns. :meth:`restore_checkpoint` restores it. Use
+        :meth:`save_checkpoint` to write a file (:doc:`/examples/checkpointing`).
+
+        Returns
+        -------
+        dict
+            A new dictionary of numbers, strings, lists and tuples.
+
+        Notes
+        -----
+        The method stores the current value of ``t`` as the time of the state. Call
+        it after ``t`` holds the end of the last accepted step.
+        """
         payload = self._checkpoint_metadata()
         payload.update(
             {
@@ -805,7 +931,31 @@ class _ModalStepper(StepperLifecycle):
         return fields
 
     def save_checkpoint(self, checkpoint: Any, *, name: str = "state") -> None:
-        """Save collective state to a Firedrake CheckpointFile."""
+        """Save the state of the stepper in a Firedrake checkpoint file.
+
+        The file stores ``u``, the memory, ``t``, ``dt``, the counters and the
+        settings of the stepper (:doc:`/examples/checkpointing`). Call the method
+        on all MPI ranks.
+
+        Parameters
+        ----------
+        checkpoint : firedrake.CheckpointFile
+            A file that is open for writing on the communicator of the mesh.
+        name : str, default 'state'
+            The name of the state in the file. It starts with a letter and holds
+            letters, digits and underscores only.
+
+        Raises
+        ------
+        ValueError
+            If ``name`` is not a valid name, or if the file already holds a state
+            with this name.
+
+        Notes
+        -----
+        The method stores the current value of ``t`` as the time of the state. Call
+        it after ``t`` holds the end of the last accepted step.
+        """
         save_checkpoint_file(
             checkpoint,
             name=name,
@@ -814,7 +964,31 @@ class _ModalStepper(StepperLifecycle):
         )
 
     def load_checkpoint(self, checkpoint: Any, *, name: str = "state") -> None:
-        """Load collective state from a Firedrake CheckpointFile."""
+        """Load a state that :meth:`save_checkpoint` wrote.
+
+        Build the stepper on the mesh that ``checkpoint.load_mesh`` returns, with
+        the residual and the settings of the saved stepper
+        (:doc:`/examples/checkpointing`). The method assigns the stored time and
+        timestep to ``t`` and ``dt``. Call it on all MPI ranks.
+
+        Parameters
+        ----------
+        checkpoint : firedrake.CheckpointFile
+            A file that is open for reading.
+        name : str, default 'state'
+            The name of the state in the file.
+
+        Raises
+        ------
+        TypeError
+            If ``t`` or ``dt`` is not a :class:`~firedrake.constant.Constant`.
+        ValueError
+            If ``name`` is not a valid name, or if the file holds no state with
+            this name.
+        ValueError
+            If the state does not match the stepper. :meth:`restore_checkpoint`
+            lists the conditions. The stepper stays unchanged.
+        """
         fields = self._checkpoint_file_fields()
         state, loaded = load_checkpoint_file(
             checkpoint,
@@ -846,7 +1020,28 @@ class _ModalStepper(StepperLifecycle):
         self.restore_checkpoint(state)
 
     def restore_checkpoint(self, state: dict[str, Any]) -> None:
-        """Restore a payload produced by :meth:`checkpoint_state`."""
+        """Restore a state that :meth:`checkpoint_state` returned.
+
+        The method assigns the stored time and timestep to ``t`` and ``dt``. The
+        next ``advance()`` builds a new nonlinear solver.
+
+        Parameters
+        ----------
+        state : dict
+            The dictionary from ``checkpoint_state()`` of a stepper with the same
+            markers, representation and formulation, on the same mesh partition.
+
+        Raises
+        ------
+        TypeError
+            If ``t`` or ``dt`` is not a :class:`~firedrake.constant.Constant`.
+        ValueError
+            If the markers, the values of ``alpha`` and ``decay_rate``, the
+            representation or the formulation of the state differ from the stepper.
+        ValueError
+            If a stored array does not have the local size of its field, or if a
+            stored value is not finite.
+        """
         self._require_assignable_time("t", "dt")
         oscillator = isinstance(self.formulation, Oscillator)
         representations = validate_stepper_metadata(
@@ -1042,7 +1237,13 @@ class _ModalStepper(StepperLifecycle):
 
 
 class ExponentialMemoryCompatibilityWarning(UserWarning):
-    """Warn that bounded-kernel evolution requires compatible initial data."""
+    """Warn that an :func:`~yonderdrake.ExponentialMemory` marker needs compatible data.
+
+    :func:`~yonderdrake.TimeMemoryStepper` emits the warning for a residual
+    with such a marker. The marker is zero at the initial time, so the other
+    terms of the residual must vanish there (:ref:`exponential-memory`). Pass
+    ``warn_initial_compatibility=False`` to silence it.
+    """
 
 
 @dataclass(frozen=True)
@@ -1102,8 +1303,8 @@ def _fast_oblivious_cq_stepper_factory(*args: Any, **kwargs: Any) -> Any:
     return FastObliviousCQStepper(*args, **kwargs)
 
 
-def _linear_recurrence() -> Recurrence:
-    return Recurrence(interpolant="linear")
+def _no_formulation() -> None:
+    return None
 
 
 _DIFFUSIVE_DISPATCH = _StepperDispatch(
@@ -1122,26 +1323,26 @@ _TIME_STEPPER_DISPATCH: dict[type[Any], _StepperDispatch] = {
     YuanAgrawal: _DIFFUSIVE_DISPATCH,
     FullHistory: _StepperDispatch(
         factory=_full_history_stepper_factory,
-        permitted_formulations=(Recurrence,),
-        default_formulation=_linear_recurrence,
+        permitted_formulations=(),
+        default_formulation=_no_formulation,
         permits_exponential=False,
     ),
     LubichCQ: _StepperDispatch(
         factory=_lubich_cq_stepper_factory,
-        permitted_formulations=(Recurrence,),
-        default_formulation=_linear_recurrence,
+        permitted_formulations=(),
+        default_formulation=_no_formulation,
         permits_exponential=False,
     ),
     AlikhanovL21Sigma: _StepperDispatch(
         factory=_alikhanov_stepper_factory,
-        permitted_formulations=(Recurrence,),
-        default_formulation=_linear_recurrence,
+        permitted_formulations=(),
+        default_formulation=_no_formulation,
         permits_exponential=False,
     ),
     FastObliviousCQ: _StepperDispatch(
         factory=_fast_oblivious_cq_stepper_factory,
-        permitted_formulations=(Recurrence,),
-        default_formulation=_linear_recurrence,
+        permitted_formulations=(),
+        default_formulation=_no_formulation,
         permits_exponential=False,
     ),
     SineDiffusive: _StepperDispatch(
@@ -1185,36 +1386,27 @@ def _construct_time_stepper(
         raise TypeError(f"representation must be one of: {supported}")
     if formulation is None:
         formulation = dispatch.default_formulation()
-    formulation_types = tuple(
-        dict.fromkeys(
-            formulation_type
-            for candidate in _TIME_STEPPER_DISPATCH.values()
-            for formulation_type in candidate.permitted_formulations
+    else:
+        formulation_types = tuple(
+            dict.fromkeys(
+                formulation_type
+                for candidate in _TIME_STEPPER_DISPATCH.values()
+                for formulation_type in candidate.permitted_formulations
+            )
         )
-    )
-    if not isinstance(formulation, formulation_types):
-        names = ", ".join(kind.__name__ for kind in formulation_types)
-        raise TypeError(f"formulation must be one of: {names}")
-    if not isinstance(formulation, dispatch.permitted_formulations):
-        if dispatch.permitted_formulations == (Recurrence,):
+        if not isinstance(formulation, formulation_types):
+            names = ", ".join(kind.__name__ for kind in formulation_types)
+            raise TypeError(f"formulation must be one of: {names}")
+        if not dispatch.permitted_formulations:
             raise NotImplementedError(
-                f"{type(representation).__name__} supports only the "
-                "eliminated Recurrence formulation, not "
+                f"{type(representation).__name__} defines its own history rule "
+                "and takes no formulation; remove the formulation argument"
+            )
+        if not isinstance(formulation, dispatch.permitted_formulations):
+            raise NotImplementedError(
+                f"{type(representation).__name__} does not support "
                 f"{type(formulation).__name__}"
             )
-        raise NotImplementedError(
-            f"{type(representation).__name__} does not support "
-            f"{type(formulation).__name__}"
-        )
-    if (
-        dispatch.factory is not _diffusive_stepper_factory
-        and isinstance(formulation, Recurrence)
-        and formulation.interpolant != "linear"
-    ):
-        raise NotImplementedError(
-            f"{type(representation).__name__} defines its own history rule and "
-            "does not use the Recurrence interpolant"
-        )
 
     markers = find_time_memory_markers(F)
     has_exponential = any(
@@ -1272,10 +1464,114 @@ def TimeMemoryStepper(
     appctx: Any = None,
     warn_initial_compatibility: bool = True,
 ) -> Any:
-    """Advance fractional and exponential time-memory markers.
+    r"""Build the time stepper for a residual with time-memory markers.
 
-    ``representation`` may be ``None`` when the residual contains only
-    exponential-memory markers.
+    The function selects a stepper class from ``representation`` and
+    ``formulation`` and returns an object of that class.
+    :ref:`stepper-objects` documents the classes and their methods.
+    :ref:`supported-combinations` lists the accepted combinations.
+
+    Parameters
+    ----------
+    F : ufl.form.Form
+        The residual. It holds at least one marker, and every marker wraps
+        ``u`` (:ref:`markers-wrap-the-stepped-field`). The stepper evaluates
+        the residual at the end of the step, :math:`t + dt`.
+        :class:`~yonderdrake.AlikhanovL21Sigma` evaluates it at
+        :math:`t + \sigma\,dt`.
+    representation : object or None
+        A representation such as :class:`~yonderdrake.BirkSong`, or a direct
+        method such as :class:`~yonderdrake.FullHistory`
+        (:ref:`choosing-a-method`). Pass ``None`` for a residual with only
+        :func:`~yonderdrake.ExponentialMemory` markers.
+    t : firedrake.Constant or float
+        The time at the start of the next step. The stepper reads it and
+        leaves it unchanged. Assign ``t + dt`` to it after each ``advance()``.
+        A float cannot be assigned, so it permits one step only. Pass a
+        :class:`~firedrake.constant.Constant` for a time loop.
+    dt : firedrake.Constant or float
+        The timestep. The stepper reads it at each ``advance()``.
+    u : firedrake.Function
+        The field that the stepper advances, on a continuous Lagrange space.
+    formulation : object, optional
+        A :class:`~yonderdrake.Recurrence`, :class:`~yonderdrake.AuxiliaryODE`
+        or :class:`~yonderdrake.Oscillator` object. The default is
+        :class:`~yonderdrake.Recurrence` for a positive-rate representation
+        and :class:`~yonderdrake.Oscillator` for
+        :class:`~yonderdrake.SineDiffusive`. A direct method takes none.
+    u0 : firedrake.Function or float, optional
+        The initial state. The stepper assigns it to ``u``. When omitted, the
+        current value of ``u`` is the initial state.
+    bcs : firedrake.DirichletBC or sequence of firedrake.DirichletBC, optional
+        The boundary conditions of the nonlinear problem.
+    solver_parameters : dict, optional
+        The PETSc options of the nonlinear solver.
+    appctx : dict, optional
+        The application context of the nonlinear solver.
+    warn_initial_compatibility : bool, default True
+        Pass ``False`` to silence
+        :class:`~yonderdrake.ExponentialMemoryCompatibilityWarning`.
+
+    Returns
+    -------
+    object
+        The stepper. Its class follows from the arguments:
+
+        - :class:`~yonderdrake.time.stepper._ModalStepper` for the formulations
+          :class:`~yonderdrake.Recurrence` and :class:`~yonderdrake.Oscillator`.
+        - :class:`~yonderdrake.time.auxiliary_ode.AuxiliaryODEStepper` for the
+          formulation :class:`~yonderdrake.AuxiliaryODE`.
+        - :class:`~yonderdrake.time.full_history.FullHistoryStepper`,
+          :class:`~yonderdrake.time.full_history.LubichCQStepper`,
+          :class:`~yonderdrake.time.full_history.AlikhanovL21SigmaStepper` and
+          :class:`~yonderdrake.time.fast_cq.FastObliviousCQStepper` for the
+          direct method of the same name.
+
+    Raises
+    ------
+    RuntimeError
+        If Firedrake is not installed.
+    TypeError
+        If ``representation`` or ``formulation`` is not an object of a
+        supported class.
+    TypeError
+        If ``representation`` is ``None`` and the residual holds a fractional
+        marker.
+    TypeError
+        If ``t``, or the ``alpha`` or ``decay_rate`` of a marker, is not a real
+        number.
+    ValueError
+        If the residual holds no marker that the stepper class accepts, or if
+        a marker wraps a field other than ``u``.
+    ValueError
+        With :class:`~yonderdrake.AuxiliaryODE`, if the residual holds more than
+        one marker.
+    ValueError
+        If ``t`` is not finite, if an ``alpha`` is outside the open interval
+        :math:`(0, 1)`, or if a ``decay_rate`` is not finite and positive.
+    NotImplementedError
+        If ``u`` is not on a continuous Lagrange space.
+    NotImplementedError
+        If the stepper does not support the combination of markers,
+        representation and formulation (:ref:`supported-combinations`).
+
+    Warns
+    -----
+    ExponentialMemoryCompatibilityWarning
+        If the residual holds an :func:`~yonderdrake.ExponentialMemory` marker
+        and ``warn_initial_compatibility`` is true.
+
+    Notes
+    -----
+    The stepper and the caller share the time. One step is::
+
+        stepper.advance()
+        t.assign(t + dt)
+
+    ``advance()`` raises :class:`RuntimeError` when ``t`` did not move after
+    the last accepted step. ``reset(u0, t0=...)`` assigns to ``t``.
+    ``restore_checkpoint`` and ``load_checkpoint`` assign to ``t`` and ``dt``.
+    These calls need a :class:`~firedrake.constant.Constant`.
     """
     return _construct_time_stepper(
         F,

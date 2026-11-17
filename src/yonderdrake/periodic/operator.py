@@ -12,7 +12,54 @@ from yonderdrake._firedrake import (
 
 
 def PeriodicFractionalLaplacian(u: Any, s: Any) -> Any:
-    """Create the Fourier multiplier ``(-Delta_periodic)^s``."""
+    """Return the periodic fractional Laplacian of ``u``.
+
+    The operator multiplies the Fourier coefficient of wave vector :math:`k`
+    by :math:`|k|^{2s}` (:doc:`/theory/periodic-laplacian`).
+    :ref:`spectral-vs-riesz` compares it with the other two operators.
+
+    Parameters
+    ----------
+    u : firedrake.Function
+        The field. Its space is scalar, continuous and of degree one, on a
+        uniform mesh of intervals, quadrilaterals or hexahedra. Every
+        direction of the mesh is periodic and has at least three cells.
+    s : float or firedrake.Constant
+        The order :math:`s`, with :math:`0 < s < 1`. The operator reads the
+        value at construction.
+
+    Returns
+    -------
+    ~yonderdrake.periodic._external.PeriodicExternalOperator
+        A UFL operator with the shape of ``u``, for use in a residual.
+        Assembly of the operator alone returns a
+        :class:`firedrake.function.Function`.
+
+    Raises
+    ------
+    TypeError
+        If ``s`` is not a real number, or if ``u`` has no function space.
+    ValueError
+        If ``s`` is outside the open interval :math:`(0, 1)`. Also if a
+        direction of the mesh is not periodic or has fewer than three cells,
+        or if the mesh is not uniform and axis-aligned.
+    NotImplementedError
+        If ``u`` is not scalar, if its space is not continuous of degree one,
+        or if the cells are triangles or tetrahedra. Also if PETSc does not
+        use real double-precision scalars.
+
+    Notes
+    -----
+    One application costs one forward and one inverse FFT. The operator takes
+    no ``bcs`` and has no quadrature parameter. The constant mode has the
+    multiplier zero.
+
+    A solve whose residual contains the operator needs matrix-free solver
+    parameters (:ref:`matrix-free-solver-parameters`).
+
+    A change of ``s`` after construction raises ``RuntimeError`` at the next
+    application. Build a new operator for a new order.
+    """
     try:
         order = float(s)
     except (TypeError, ValueError) as error:

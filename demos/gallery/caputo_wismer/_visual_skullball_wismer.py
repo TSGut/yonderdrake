@@ -96,7 +96,6 @@ def main(scenario: str) -> None:
         default=str(Path(__file__).resolve().parents[2] / "demo-output"),
     )
     parser.add_argument("--refinement", type=int, default=4)
-    parser.add_argument("--modes", type=int, default=28)
     parser.add_argument("--dt", type=float, default=0.01)
     parser.add_argument("--final-time", type=float, default=4.8)
     parser.add_argument("--fps", type=int, default=15)
@@ -111,7 +110,11 @@ def main(scenario: str) -> None:
 
     import firedrake as fd
 
-    from yonderdrake import CaputoDerivative, Diethelm2008, TimeMemoryStepper
+    from yonderdrake.applications import (
+        CaputoWismerImpedanceBoundary,
+        CaputoWismerMaterial,
+        CaputoWismerStepper,
+    )
 
     configure_matplotlib(plt)
     communicator = fd.COMM_WORLD
@@ -178,14 +181,33 @@ def main(scenario: str) -> None:
     average_speed_squared = float(fd.assemble(layered_speed_squared * fd.dx) / volume)
     average_damping = float(fd.assemble(layered_damping * fd.dx) / volume)
     average_order = float(fd.assemble(layered_order * fd.dx) / volume)
-    homogeneous_speed_squared = fd.Constant(average_speed_squared)
-    homogeneous_damping = fd.Constant(average_damping)
-    damping_by_material = {
-        "bath": bath_damping * bath_mask,
-        "skin": skin_damping * skin_mask,
-        "skull": skull_damping * skull_mask,
-        "brain": brain_damping * brain_mask,
-    }
+
+    # The stepper solves (1/(rho c^2)) u_tt - div((1/rho) grad u)
+    # - div((damping/rho) grad D^alpha u) = f. The choice rho = 1/c^2 and
+    # damping = b/c^2 gives u_tt - div(c^2 grad u) - div(b grad D^alpha u) = f.
+    def material(indicator: Any, speed_squared: float, b: float, order: float) -> Any:
+        return CaputoWismerMaterial(
+            indicator=indicator,
+            density=1.0 / speed_squared,
+            wave_speed=float(np.sqrt(speed_squared)),
+            damping=b / speed_squared,
+            alpha=order,
+        )
+
+    layered_materials = (
+        material(bath_mask, bath_speed**2, bath_damping, MATERIAL_ORDERS["bath"]),
+        material(skin_mask, skin_speed**2, skin_damping, MATERIAL_ORDERS["skin"]),
+        material(skull_mask, skull_speed**2, skull_damping, MATERIAL_ORDERS["skull"]),
+        material(brain_mask, brain_speed**2, brain_damping, MATERIAL_ORDERS["brain"]),
+    )
+    homogeneous_materials = (
+        material(
+            fd.Constant(1.0),
+            average_speed_squared,
+            average_damping,
+            average_order,
+        ),
+    )
 
     pulse_radius_squared = (x + 0.34) ** 2 + (y - 0.08) ** 2
     pulse_expression = 1.30 * fd.exp(-72.0 * pulse_radius_squared) - 0.52 * fd.exp(
@@ -219,16 +241,13 @@ def main(scenario: str) -> None:
     if scenario == "pulse":
         source_expression = fd.Constant(0.0)
 
-    test = fd.TestFunction(space)
     time = fd.Constant(0.0)
     step_size = fd.Constant(args.dt)
     model_specs = (
-        ("Layered tissues", layered_speed_squared),
-        ("Homogenized", homogeneous_speed_squared),
+        ("Layered tissues", layered_materials),
+        ("Homogenized", homogeneous_materials),
     )
     fields: dict[str, Any] = {}
-    previous: dict[str, Any] = {}
-    older: dict[str, Any] = {}
     steppers: dict[str, Any] = {}
     solver_parameters = (
         {
@@ -244,56 +263,22 @@ def main(scenario: str) -> None:
             "pc_type": "lu",
         }
     )
-    for material_name, speed_squared in model_specs:
+    # The boundary term coefficient * u_t gives c_b^2 du/dn + c_b u_t = 0.
+    boundary = CaputoWismerImpedanceBoundary(coefficient=bath_speed)
+    for material_name, materials in model_specs:
         field = fd.Function(space, name=material_name.replace(" ", "_"))
         if scenario == "pulse":
             field.interpolate(pulse_expression)
         else:
             field.assign(0.0)
         fields[material_name] = field
-        previous[material_name] = field.copy(deepcopy=True)
-        older[material_name] = field.copy(deepcopy=True)
-        acceleration = (
-            field - 2.0 * previous[material_name] + older[material_name]
-        ) / step_size**2
-        velocity = (field - previous[material_name]) / step_size
-        if material_name == "Layered tissues":
-            fractional_form = sum(
-                fd.inner(
-                    damping_by_material[region]
-                    * fd.grad(
-                        CaputoDerivative(
-                            field,
-                            MATERIAL_ORDERS[region],
-                        )
-                    ),
-                    fd.grad(test),
-                )
-                * fd.dx
-                for region in ("bath", "skin", "skull", "brain")
-            )
-        else:
-            fractional_form = (
-                fd.inner(
-                    homogeneous_damping
-                    * fd.grad(CaputoDerivative(field, average_order)),
-                    fd.grad(test),
-                )
-                * fd.dx
-            )
-        residual = (
-            fd.inner(acceleration, test) * fd.dx
-            + fd.inner(speed_squared * fd.grad(field), fd.grad(test)) * fd.dx
-            + fractional_form
-            + bath_speed * fd.inner(velocity, test) * fd.ds
-            - fd.inner(source_expression, test) * fd.dx
-        )
-        steppers[material_name] = TimeMemoryStepper(
-            residual,
-            Diethelm2008(args.modes),
+        steppers[material_name] = CaputoWismerStepper(
+            field,
             time,
             step_size,
-            field,
+            materials=materials,
+            volume_source=source_expression,
+            boundaries=(boundary,),
             solver_parameters=solver_parameters,
         )
 
@@ -306,8 +291,6 @@ def main(scenario: str) -> None:
         for key in fields:
             steppers[key].advance()
         for key, field in fields.items():
-            older[key].assign(previous[key])
-            previous[key].assign(field)
             histories[key].append(p1_snapshot(field))
         time.assign(next_time)
         times.append(next_time)

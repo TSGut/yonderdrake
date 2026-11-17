@@ -1,14 +1,14 @@
 # Spectral fractional Laplacian
 
 `SpectralFractionalLaplacian(u, s, bcs=...)` is the fractional power of a
-discrete Laplacian. Complete homogeneous exterior `bcs` select the Dirichlet
-realization. Omitting `bcs` selects the natural homogeneous Neumann
-realization. With eigenpairs $\{(\lambda_k,q_k)\}$ of the selected positive
-Laplacian, orthonormal in
+discrete Laplacian. Omitting `bcs`, the default, selects the natural
+homogeneous Neumann realization ($B=N$). Complete homogeneous exterior `bcs`
+select the Dirichlet realization ($B=D$). With eigenpairs
+$\{(\lambda_k,q_k)\}$ of the selected Laplacian $-\Delta_B$, orthonormal in
 $L^2(\Omega)$,
 
 $$
-(-\Delta_D)^s u=\sum_k \lambda_k^s (u,q_k)_{L^2(\Omega)}q_k .
+(-\Delta_B)^s u=\sum_k \lambda_k^s (u,q_k)_{L^2(\Omega)}q_k .
 $$
 
 The finite-element eigenproblem is $Kq_k=\lambda_kMq_k$ with the selected
@@ -21,28 +21,31 @@ $$
 
 ## Discretization
 
-Yonderdrake never forms the eigendecomposition. It evaluates the Balakrishnan
-integral representation of $A_h^s$ with sinc quadrature, which turns each
-application into a sum of shifted elliptic solves that stay distributed.
+Yonderdrake does not form the eigendecomposition. It evaluates the
+Balakrishnan integral representation of $A_h^s$ with sinc quadrature. Each
+application is then a sum of shifted elliptic solves, one for each sinc node.
 
-- `sinc_truncation_target` controls the **quadrature model only**. It is a
-  truncation estimate for the sinc rule at unit-scale eigenvalues, not a
-  relative accuracy on the discrete spectrum: the achieved error grows like
-  $\lambda_{\max}^{1-s}$ on finer meshes or smaller domains. Mesh resolution
-  controls the finite-element error. Targets below meaningful `float64` precision are clamped with a
-  warning. Requests requiring more than 100,000 nodes are rejected.
-- `shift_cache` trades setup cost against memory: `"stream"` keeps two shifted
-  solvers, `"all"` caches one matrix and KSP per shift.
-- `diagnostics()` reports node count, model estimate, setups, assemblies,
-  solves, and reuse.
+The operator has three controls:
 
-Requirements: $0<s<1$. Dirichlet conditions must be homogeneous and cover the
-complete exterior boundary. With natural Neumann conditions, constants form
-the zero eigenspace and their fractional-Laplacian action is zero.
+- `sinc_truncation_target` is a truncation estimate for the sinc rule at
+  unit-scale eigenvalues. It is not a relative accuracy on the discrete
+  spectrum. The achieved error grows like $\lambda_{\max}^{1-s}$ on finer
+  meshes or smaller domains. Mesh resolution controls the finite-element
+  error.
+- `shift_cache="stream"` keeps two shifted solvers. `shift_cache="all"`
+  keeps one matrix and one KSP for each sinc node, which costs memory and
+  saves setup time.
+- `diagnostics()` reports the sinc node count, the model estimate, and the
+  numbers of setups, assemblies, solves, and reuses.
+  {ref}`The API reference <spatial-operator-objects>` lists every key.
 
-Refine the sinc target on a fixed mesh *before* measuring finite-element
-convergence. On a coarse mesh the discretization error dominates and tighter
-sinc targets change nothing.
+With Neumann conditions, constants form the zero eigenspace, and the operator
+maps a constant to zero. {doc}`../examples/spatial-operators` lists the
+supported spaces and the requirements on `bcs`.
+
+Refine the sinc target on a fixed mesh before you measure finite-element
+convergence. On a coarse mesh the finite-element error is larger than the
+sinc error, and a tighter sinc target changes nothing.
 
 ## Sources
 
@@ -51,7 +54,6 @@ for fractional powers of elliptic operators, and
 [Bonito, Lei, and Pasciak (2019)](https://doi.org/10.1515/jnma-2017-0116) for
 the sinc quadrature analysis.
 
-The {doc}`Riesz operator <riesz-laplacian>` uses a zero-exterior realization.
-The {doc}`periodic Fourier operator <periodic-laplacian>` uses a periodic
-realization. See
-{ref}`the comparison of spatial realizations <spectral-vs-riesz>`.
+The {doc}`Riesz operator <riesz-laplacian>` and the
+{doc}`periodic Fourier operator <periodic-laplacian>` are different
+operators. {ref}`spectral-vs-riesz` compares the three.

@@ -31,6 +31,7 @@ def main() -> None:
     v = TestFunction(space)
     t = Constant(0.0)
     dt = Constant(0.05)
+    # [docs-begin operator]
     spatial = RieszFractionalLaplacian(
         u,
         0.3,
@@ -39,6 +40,7 @@ def main() -> None:
         assembly="matfree",
     )
     residual = (inner(CaputoDerivative(u, 0.55), v) + inner(spatial, v)) * dx
+    # [docs-end operator]
     stepper = TimeMemoryStepper(
         residual,
         BirkSong(8),

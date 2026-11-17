@@ -2,18 +2,27 @@
 
 Yonderdrake is tested with:
 
-- Python 3.10 through 3.13
-- the Firedrake 2026.4 stable release series
-- real IEEE 754 binary64 PETSc scalar builds
-- Ubuntu Linux and ARM macOS.
+- Python 3.10 and 3.13 in the lint, unit-test, and package-build CI jobs
+- the Firedrake 2026.4 release series
+- PETSc built with real scalars in 64-bit floating-point arithmetic
+  (`float64`)
+- Ubuntu Linux in CI and ARM macOS in local runs.
 
-Firedrake supplies PETSc, MPI, and scalar precision, so install Yonderdrake
-inside a working Firedrake environment.
+Firedrake supplies PETSc and MPI. Install Yonderdrake inside a working
+Firedrake environment ({doc}`installation`).
 
-[Irksome](https://www.firedrakeproject.org/Irksome/index.html) is optional
-and locally tested at 2026.0.0.
+[Irksome](https://www.firedrakeproject.org/Irksome/index.html) is optional.
+The local runs use Irksome 2026.0.0.
 
-Intel macOS and native Windows are untested. Windows users can use WSL.
+Intel macOS and native Windows are untested. On Windows, use WSL.
 
-For now, complex PETSc builds are rejected. Use coupled real fields, as in the
-{ref}`Schrödinger demo <fractional-schrodinger-gallery>`. See the {doc}`api` for Riesz limits.
+Every operator and stepper raises `NotImplementedError` on any other PETSc
+scalar build. For a complex-valued problem, use coupled real fields, as in the
+{ref}`Schrödinger demo <fractional-schrodinger-gallery>`.
+
+## Reporting bugs
+
+Report bugs on the
+[issue tracker](https://github.com/TSGut/yonderdrake/issues). Include the
+Firedrake version, the Yonderdrake version, and a script that reproduces the
+problem.

@@ -407,7 +407,12 @@ class RieszApplyManager:
 
 
 class RieszExternalOperator(LinearExternalOperator):
-    """Primal L2 representation of a selected weak Riesz backend."""
+    """The operator that :func:`~yonderdrake.RieszFractionalLaplacian` returns.
+
+    Assembly of the operator alone returns a
+    :class:`firedrake.function.Function`. The first application builds the data
+    that later applications reuse.
+    """
 
     basis_name = "riesz"
 
@@ -436,6 +441,90 @@ class RieszExternalOperator(LinearExternalOperator):
         )
 
     def diagnostics(self) -> dict[str, Any]:
+        """Return the settings and the counters of the backend.
+
+        The set of keys depends on the backend and on whether the operator has
+        been applied.
+
+        Returns
+        -------
+        dict
+            A new dictionary with the keys below.
+
+        Notes
+        -----
+        The keys ``assembly``, ``source_evaluation``, ``source_quadrature_degree``,
+        ``target_quadrature_degree``, ``target_quadrature_rule``,
+        ``compression_tolerance``, ``admissibility`` and ``leaf_size`` hold the
+        values of the constructor arguments of the same names.
+
+        Before the first application, every backend returns those eight keys and
+        these three:
+
+        ``mass_solver_parameters``
+            A copy of the PETSc options for the mass solve.
+        ``applications``, ``riesz_mass_solves``
+            Zero.
+
+        After the first application, every backend returns the first five of the
+        eight keys and these:
+
+        ``mass_solver_parameters``
+            A copy of the PETSc options for the mass solve.
+        ``source_endpoint_evaluations``
+            The number of source evaluations by an analytic formula.
+        ``source_gauss_evaluations``
+            The number of source evaluations by Gauss quadrature.
+        ``target_quadrature_points_per_cell``
+            The number of points of the target rule on one cell.
+        ``stored_entries``
+            The number of stored matrix entries. It is zero for ``'matfree'``.
+        ``applications``
+            The number of applications of the operator.
+        ``transpose_applications``
+            The number of applications of the transpose.
+        ``riesz_mass_solves``
+            The number of mass solves.
+
+        ``'dense'`` adds:
+
+        ``assembly_seconds``
+            The time of the matrix assembly.
+        ``relative_asymmetry``
+            The Frobenius norm of the matrix minus its transpose, divided by the
+            Frobenius norm of the matrix.
+
+        ``'matfree'`` adds:
+
+        ``apply_seconds``
+            The total time of the applications.
+
+        ``'hmatrix'`` adds ``compression_tolerance``, ``admissibility``,
+        ``leaf_size`` and these:
+
+        ``admissible_blocks``
+            The number of compressed far blocks.
+        ``near_field_blocks``
+            The number of dense near blocks.
+        ``average_far_field_rank``, ``maximum_far_field_rank``
+            The mean and the maximum ACA rank of the far blocks.
+        ``dense_entries``
+            The number of entries of the full matrix.
+        ``compression_ratio``
+            ``stored_entries`` divided by ``dense_entries``.
+        ``entry_evaluations``
+            The number of matrix entries that the build evaluated.
+        ``build_seconds``
+            The time of the build.
+        ``apply_seconds``
+            The total time of the applications.
+        ``clusters``, ``leaf_clusters``
+            On one MPI rank only: the numbers of clusters and of leaf clusters.
+        ``distribution``
+            On several MPI ranks only: ``'rank_block'``.
+        ``replicated_source_dofs``
+            On several MPI ranks only: zero.
+        """
         manager = self.operator_data.get("manager")
         if manager is None:
             return {

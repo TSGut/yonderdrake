@@ -11,7 +11,12 @@ from yonderdrake.spectral.shifted_solves import ShiftedSolveManager
 
 
 class SpectralExternalOperator(LinearExternalOperator):
-    """Primal L2 representation of the discrete spectral fractional power."""
+    """The operator that :func:`~yonderdrake.SpectralFractionalLaplacian` returns.
+
+    Assembly of the operator alone returns a
+    :class:`firedrake.function.Function`. The first application builds the data
+    that later applications reuse.
+    """
 
     basis_name = "spectral"
 
@@ -26,6 +31,53 @@ class SpectralExternalOperator(LinearExternalOperator):
         )
 
     def diagnostics(self) -> dict[str, Any]:
+        """Return the sinc rule and the solver counters of the operator.
+
+        Returns
+        -------
+        dict
+            A new dictionary with the keys below.
+
+        Notes
+        -----
+        ``num_nodes``
+            The number of sinc nodes.
+        ``step``
+            The step of the sinc rule.
+        ``log_shifts``
+            A ``numpy.ndarray`` with the logarithm of the shift of each node.
+        ``requested_truncation_target``
+            The value of ``sinc_truncation_target``.
+        ``effective_truncation_target``
+            The target that the rule uses. It differs from the requested value
+            only when that value is below the float64 machine epsilon.
+        ``estimated_model_error``
+            The truncation estimate of the rule that was built.
+        ``shift_cache``
+            ``'stream'`` or ``'all'``.
+        ``cached_shift_solvers``
+            The number of stored shifted solvers. It is zero under ``'stream'``.
+        ``matrix_setups``
+            The number of matrices set up: three under ``'stream'``, and the
+            stored shifted solvers plus one under ``'all'``.
+        ``matrix_assemblies``
+            The number of matrix assemblies since the first application.
+        ``applications``
+            The number of applications of the operator.
+        ``shift_solves``
+            The number of shifted solves.
+        ``cache_reuses``
+            Under ``'all'``, the number of applications after the first. Zero
+            under ``'stream'``.
+        ``mass_solver_parameters``
+            A copy of the PETSc options for the mass solve.
+        ``minimum_neumann_shift``
+            Present after the first application only. Without ``bcs``, the
+            operator skips the solve of a node whose shift is below this value.
+            With ``bcs``, the value is ``None``.
+
+        The counters are zero before the first application.
+        """
         manager = self.operator_data.get("manager")
         if manager is None:
             quadrature = self.operator_data["quadrature"]

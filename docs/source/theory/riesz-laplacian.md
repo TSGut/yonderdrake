@@ -26,27 +26,32 @@ A_{ij}=\int_\Omega\phi_i(x)(-\Delta)^s\phi_j(x)\,dx .
 $$
 
 The target integrand is singular at $\partial\Omega$. The default
-boundary-sector Gauss-Jacobi target rule resolves this singularity. `target_quadrature_degree` controls it, and
+boundary-sector Gauss-Jacobi target rule resolves this singularity.
+`target_quadrature_degree` controls it, and
 `target_quadrature_rule="ordinary"` selects a Duffy tensor-Gauss alternative.
+
 The rule splits each element into centroid-to-facet sectors and fits each
 sector to the power of the distance to its own facet. Across an interior
 facet the piecewise polynomial has a kink, so the integrand behaves like
-$\mathrm{dist}^{1-2s}$, which is singular only for $s\geq1/2$ and is fitted
-there. On a facet of $\partial\Omega$ without a trace condition and with
-$s<1/2$ the zero extension jumps and the integrand behaves like
-$\mathrm{dist}^{-2s}$; those sectors, and only those, are fitted to the jump.
-The weights are exact for their singular family in every sector and are not
-rescaled. Fitting the jump on exterior facets only, rather than on every
-facet of a boundary element, is 3-8 times more accurate on assembled CG1 and
-CG2 operators at $s=0.25$ and $s=0.4$, and unlike the uniform rule it keeps
-converging in `target_quadrature_degree`; fitting the positive cusp exponent
-$1-2s$ on interior facets below $s=1/2$ measured worse than a plain Gauss
-sector and is not done. Convergence remains algebraic because the kernel is
-not a pure power of one distance.
+$\mathrm{dist}^{1-2s}$. That power is singular only for $s\geq1/2$, and the
+rule fits it there.
 
-Complete homogeneous `bcs` are **required** for $s\geq1/2$, because a
-nonzero trace has infinite zero-extension energy. Below $1/2$ no trace is
-needed. Supported spaces and meshes are listed in {doc}`../api`.
+On a facet of $\partial\Omega$ without a trace condition and with $s<1/2$,
+the zero extension jumps and the integrand behaves like
+$\mathrm{dist}^{-2s}$. The rule fits only those sectors to the jump. The
+weights are exact for their singular family in every sector and are not
+rescaled. Convergence remains algebraic because the kernel is not a pure
+power of one distance.
+
+For $s\geq1/2$, homogeneous `bcs` on the whole boundary are required,
+because a nonzero trace has infinite zero-extension energy. For $s<1/2$, no
+trace is needed. {doc}`../examples/spatial-operators` lists the supported
+spaces and meshes.
+
+Cells must not overlap. The operator rejects a mesh whose total cell measure
+exceeds the measure of its convex hull. That check catches overlapping cells
+on a convex domain. On a nonconvex domain, overlapping cells can pass the
+check, and the result is then wrong without an error.
 
 ## Simplex-supported source action
 
@@ -73,7 +78,7 @@ tetrahedron faces and the normalization $C_{3,s}$.
 
 `source_evaluation` controls how each simplex source is evaluated:
 
-| Mode | Source action | Use |
+| `source_evaluation` | Source action | Use |
 | --- | --- | --- |
 | `hybrid` (default) | automatically choose source quadrature, edge quadrature, or an analytic endpoint formula | general use |
 | `endpoint` | analytic boundary formula for every source and target pair | reference |
@@ -93,21 +98,29 @@ near and far split. `hybrid` uses:
 └─ poorly separated → boundary reduction + analytic Appell formula
 ```
 
+(riesz-backends)=
 ## Backends
 
 | Assembly | Storage | Parallel | Use |
 | --- | --- | --- | --- |
-| `matfree` (default) | no $N^2$ matrix, replicated source geometry | MPI | general use, $O(N^2)$ work |
+| `matfree` (default) | no $N^2$ matrix, replicated source geometry | serial or MPI | general use, $O(N^2)$ work for each application |
 | `hmatrix` | dense near blocks, low-rank far factors | serial or MPI | larger problems |
 | `dense` | $N^2$ weak entries | serial | reference |
 
 `hmatrix` compresses admissible far-field blocks with adaptive cross
-approximation, following
+approximation (ACA), following
 [Bebendorf (2000)](https://doi.org/10.1007/PL00005410). `compression_tolerance`,
-`admissibility`, and `leaf_size` control it. Dense storage and uncompressed
-pairwise work grow fastest in 3D, so `hmatrix` matters most there.
+`admissibility`, and `leaf_size` control it.
+
+Every backend applies the exact transpose, so adjoint solves need no extra
+setting.
 
 Source quadrature, target quadrature, and compression have independent error
-controls. `diagnostics()` reports the selected source mode, source and target
-degrees, evaluation counts, storage, timings, solves, blocks, ranks, and
-achieved compression.
+controls. `diagnostics()` reports the following:
+
+- the selected source evaluation, and the source and target degrees
+- evaluation counts, storage, timings, and solves
+- the block counts, the ACA ranks, and the achieved compression.
+
+{ref}`The API reference <spatial-operator-objects>` lists every key and the
+backend that returns it.

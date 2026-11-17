@@ -274,7 +274,7 @@ def main() -> None:
             )
         )
     movie_figure.suptitle(
-        "Three clocks on a sphere",
+        "Phase separation on a sphere",
         x=0.075,
         y=0.965,
         ha="left",

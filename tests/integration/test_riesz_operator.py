@@ -390,6 +390,19 @@ def test_riesz_validation_is_immediate() -> None:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("order", [0.4, 0.6])
+def test_riesz_names_the_cell_type_of_an_unsupported_mesh(order: float) -> None:
+    mesh = fd.UnitSquareMesh(1, 1, quadrilateral=True)
+    for degree in (1, 2, 3):
+        u = fd.Function(fd.FunctionSpace(mesh, "CG", degree))
+        with pytest.raises(NotImplementedError, match="quadrilateral cells"):
+            RieszFractionalLaplacian(u, order)
+    interval = fd.Function(fd.FunctionSpace(fd.UnitIntervalMesh(1), "CG", 1))
+    with pytest.raises(NotImplementedError, match="interval cells"):
+        RieszFractionalLaplacian(interval, order)
+
+
+@pytest.mark.unit
 def test_riesz_operator_data_has_identity_semantics() -> None:
     mesh = fd.UnitSquareMesh(1, 1)
     space = fd.FunctionSpace(mesh, "CG", 1)

@@ -21,12 +21,42 @@ ReconstructionMethod = Literal["kaltenbacher", "adjoint", "time_reversal"]
 
 
 class ReconstructionConvergenceWarning(UserWarning):
-    """The iterative reconstruction stopped before meeting its tolerance."""
+    """Warn that the iterative reconstruction stopped before its tolerance.
+
+    :func:`~yonderdrake.applications.reconstruct_initial_pressure` emits the
+    warning and returns the last iterate.
+    """
 
 
 @dataclass(frozen=True, slots=True)
 class CaputoWismerReconstruction:
-    """Result and diagnostics from an iterative reconstruction."""
+    """Hold the result of :meth:`CaputoWismerInverseProblem.solve`.
+
+    The object stores each parameter as an attribute of the same name.
+
+    Parameters
+    ----------
+    pressure : firedrake.Function
+        The last iterate of the initial pressure.
+    converged : bool
+        Whether the optimizer met its tolerance.
+    iterations : int
+        The number of iterations of the optimizer.
+    objective : float
+        The value of the objective at ``pressure``.
+    objective_history : tuple of float
+        The value of the objective at each evaluation, in order.
+    message : str
+        The reason for which the optimizer stopped.
+    function_evaluations : int
+        The number of evaluations of the objective and its gradient.
+    forward_seconds : float
+        The wall time of all propagations.
+    adjoint_seconds : float
+        The wall time of all transpose applications.
+    elapsed_seconds : float
+        The wall time of the whole call.
+    """
 
     pressure: Any
     converged: bool
@@ -60,7 +90,53 @@ def _trapezoid_time_weights(model: CaputoWismerModel) -> np.ndarray:
 
 
 class CaputoWismerInverseProblem:
-    """Regularized initial-pressure reconstruction for one acoustic model."""
+    r"""Pose the reconstruction of an initial pressure from sensor data.
+
+    The objective for an initial pressure :math:`p_0` is
+
+    .. math::
+
+       J(p_0) = \frac12 \sum_n w_n\,|S p^n - d^n|^2
+                + \frac{\lambda}{2}\,\|p_0\|_{L^2}^2 .
+
+    Here :math:`S p^n` is the sensor data of the model at step :math:`n` and
+    :math:`d^n` is the given data. The trapezoidal weights of the time grid
+    are :math:`w_n`, and :math:`\lambda` is ``regularization``.
+
+    Parameters
+    ----------
+    model : ~yonderdrake.applications.CaputoWismerModel
+        The model, with sensors.
+    sensor_data : numpy.ndarray
+        The data :math:`d`: finite values of shape
+        ``(num_steps + 1, num_sensors)``.
+    regularization : float, default 1e-6
+        The weight :math:`\lambda`, finite and at least 0.
+
+    Attributes
+    ----------
+    model : ~yonderdrake.applications.CaputoWismerModel
+        The argument ``model``.
+    space : firedrake.FunctionSpace
+        The space of the model.
+    sensor_data : numpy.ndarray
+        A copy of the data.
+    regularization : float
+        The weight :math:`\lambda`.
+
+    Raises
+    ------
+    TypeError
+        If ``model`` is not a
+        :class:`~yonderdrake.applications.CaputoWismerModel` object, or if
+        ``regularization`` is not a real number.
+    ValueError
+        If the model has no sensors, or if ``regularization`` is negative or
+        not finite.
+    ValueError
+        If ``sensor_data`` does not have the stated shape or holds a value
+        that is not finite.
+    """
 
     def __init__(
         self,
@@ -82,7 +158,28 @@ class CaputoWismerInverseProblem:
         self._adjoint_seconds = 0.0
 
     def objective_gradient(self, candidate: Any) -> tuple[float, Any]:
-        """Return the Tikhonov objective and coefficient-space gradient."""
+        """Return the objective and its gradient at an initial pressure.
+
+        One call costs one propagation and one transpose application.
+
+        Parameters
+        ----------
+        candidate : firedrake.Function
+            The initial pressure, on the space of the model.
+
+        Returns
+        -------
+        objective : float
+            The value :math:`J` of the objective.
+        gradient : firedrake.Cofunction
+            The derivative of :math:`J` with respect to the coefficients of
+            ``candidate``.
+
+        Raises
+        ------
+        ValueError
+            If ``candidate`` is on another space.
+        """
         if candidate.function_space() != self.space:
             raise ValueError("candidate must belong to the inversion space")
         started = perf_counter()
@@ -207,7 +304,45 @@ class CaputoWismerInverseProblem:
         positivity: bool = True,
         warm_start: bool = True,
     ) -> CaputoWismerReconstruction:
-        """Minimize the regularized sensor-data misfit."""
+        """Minimize the objective and return the result with its diagnostics.
+
+        The optimizer is L-BFGS-B of SciPy on one MPI rank. On several MPI ranks
+        it is BLMVM of PETSc TAO with ``positivity`` and LMVM without.
+
+        Parameters
+        ----------
+        initial_guess : firedrake.Function, optional
+            The first iterate, on the space of the model. It overrides
+            ``warm_start``.
+        max_iterations : int, default 100
+            The largest number of iterations, at least 1.
+        tolerance : float, default 1e-5
+            The stopping tolerance of the optimizer, finite and positive.
+        positivity : bool, default True
+            ``True`` bounds every coefficient of the pressure below by zero.
+        warm_start : bool, default True
+            ``True`` starts from a scaled adjoint image of the data. ``False``
+            starts from zero.
+
+        Returns
+        -------
+        ~yonderdrake.applications.CaputoWismerReconstruction
+            The last iterate and the diagnostics. The method returns it also when
+            the optimizer stopped before the tolerance, with ``converged`` false.
+
+        Raises
+        ------
+        TypeError
+            If ``tolerance`` is not a real number.
+        ValueError
+            If ``max_iterations`` is not a positive ``int``, if ``tolerance`` is
+            not finite and positive, or if ``initial_guess`` is on another space.
+
+        Notes
+        -----
+        L-BFGS-B receives ``tolerance`` as ``ftol`` and ``gtol``. TAO receives it
+        as the absolute and the two relative gradient tolerances.
+        """
         _positive_integer(max_iterations, "max_iterations")
         tolerance_value = _nonnegative_real(tolerance, "tolerance")
         if tolerance_value == 0.0:
@@ -293,7 +428,52 @@ def time_reverse_sensor_data(
     filter_order: int = 2,
     positivity: bool = False,
 ) -> Any:
-    """Backpropagate sensor traces through a lossless or compensated model."""
+    """Return the time-reversal image of sensor data.
+
+    The function builds a second model from ``model`` with the attenuation
+    removed or reversed, and applies its
+    :meth:`~yonderdrake.applications.CaputoWismerModel.adjoint` to the data
+    (:ref:`time-reversal-and-attenuation-compensation`). It weights the data
+    by the trapezoidal rule of the time grid.
+
+    Parameters
+    ----------
+    model : ~yonderdrake.applications.CaputoWismerModel
+        The model that describes the medium, with sensors.
+    sensor_data : numpy.ndarray
+        Finite values of shape ``(num_steps + 1, num_sensors)``.
+    compensate_attenuation : bool, default True
+        ``True`` reverses the sign of the fractional term and filters it.
+        ``False`` removes the term.
+    filter_length : float, optional
+        The length of the Helmholtz filter under ``compensate_attenuation``,
+        finite and positive. The default is 1.5 times the largest cell
+        diameter.
+    filter_order : int, default 2
+        The number of applications of the filter at each step, at least 1.
+    positivity : bool, default False
+        ``True`` replaces every negative coefficient of the image by zero.
+
+    Returns
+    -------
+    firedrake.Function
+        The image, on the space of the model.
+
+    Raises
+    ------
+    ValueError
+        If the model has no sensors, or if ``sensor_data`` does not have the
+        stated shape or holds a value that is not finite.
+    ValueError
+        If ``filter_length`` is given with ``compensate_attenuation=False``,
+        if ``filter_length`` is not finite and positive, or if
+        ``filter_order`` is not a positive ``int``.
+
+    Notes
+    -----
+    The second model takes the default solver parameters and ignores the
+    sources of ``model``.
+    """
     values = _sensor_data(model, sensor_data)
     assert model.sensors is not None
     attenuation: AttenuationMode
@@ -360,7 +540,68 @@ def reconstruct_initial_pressure(
     filter_length: float | None = None,
     filter_order: int = 2,
 ) -> Any:
-    """Reconstruct initial pressure with the selected method."""
+    """Return an image of the initial pressure from sensor data.
+
+    Parameters
+    ----------
+    model : ~yonderdrake.applications.CaputoWismerModel
+        The model, with sensors.
+    sensor_data : numpy.ndarray
+        Finite values of shape ``(num_steps + 1, num_sensors)``.
+    method : {'kaltenbacher', 'adjoint', 'time_reversal'}, default 'kaltenbacher'
+        ``'kaltenbacher'`` minimizes the objective of
+        :class:`~yonderdrake.applications.CaputoWismerInverseProblem`.
+        ``'adjoint'`` applies the transpose of the model once to the data with
+        trapezoidal time weights. ``'time_reversal'`` calls
+        :func:`~yonderdrake.applications.time_reverse_sensor_data`.
+    regularization : float, default 1e-6
+        For ``'kaltenbacher'``: the weight of the regularization term.
+    initial_guess : firedrake.Function, optional
+        For ``'kaltenbacher'``: the first iterate.
+    max_iterations : int, default 100
+        For ``'kaltenbacher'``: the largest number of iterations.
+    tolerance : float, default 1e-5
+        For ``'kaltenbacher'``: the stopping tolerance of the optimizer.
+    positivity : bool, default True
+        For ``'kaltenbacher'`` and ``'time_reversal'``: keep the image at or
+        above zero. ``'adjoint'`` ignores it.
+    warm_start : bool, default True
+        For ``'kaltenbacher'``: start from a scaled adjoint image.
+    compensate_attenuation : bool, default True
+        For ``'time_reversal'``: reverse the attenuation.
+    filter_length : float, optional
+        For ``'time_reversal'``: the length of the filter.
+    filter_order : int, default 2
+        For ``'time_reversal'``: the number of applications of the filter.
+
+    Returns
+    -------
+    firedrake.Function
+        The image, on the space of the model.
+
+    Raises
+    ------
+    ValueError
+        If ``method`` has a value outside its list, or if the model has no
+        sensors.
+    ValueError
+        If ``sensor_data`` does not have the stated shape or holds a value
+        that is not finite.
+
+    Warns
+    -----
+    ReconstructionConvergenceWarning
+        With ``'kaltenbacher'``, if the optimizer stopped before the tolerance.
+        The function then returns the last iterate.
+
+    Notes
+    -----
+    The function also raises under the conditions of
+    :meth:`CaputoWismerInverseProblem.solve
+    <yonderdrake.applications.CaputoWismerInverseProblem.solve>`, of the
+    constructor of that class, and of
+    :func:`~yonderdrake.applications.time_reverse_sensor_data`.
+    """
     values = _sensor_data(model, sensor_data)
     if method == "adjoint":
         return model.adjoint(_trapezoid_time_weights(model)[:, None] * values)

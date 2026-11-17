@@ -151,3 +151,19 @@ def test_exterior_bcs_validate_collectively_four_ranks() -> None:
             bcs=fd.DirichletBC(space, 0.0, 1),
             **options,
         )
+
+
+@pytest.mark.parallel(nprocs=2)
+@pytest.mark.unit
+def test_spectral_rejects_discontinuous_space_two_ranks() -> None:
+    mesh = fd.UnitSquareMesh(4, 4)
+    assert mesh.comm.size == 2
+    u = fd.Function(fd.FunctionSpace(mesh, "DG", 1))
+    raised = False
+    try:
+        SpectralFractionalLaplacian(u, 0.5)
+    except NotImplementedError as error:
+        raised = "continuous Lagrange" in str(error)
+    # Every rank must raise. A raise on one rank only would leave the other
+    # rank waiting in the next collective call.
+    assert mesh.comm.allreduce(raised, op=MPI.LAND)

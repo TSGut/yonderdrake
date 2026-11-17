@@ -1,53 +1,62 @@
 # Yonderdrake
 
-> **Alpha software:** Yonderdrake has been broadly tested, but bugs and missing
-> features may remain. Please [report them as issues](https://github.com/TSGut/yonderdrake/issues).
+:::{note}
+Yonderdrake is alpha software. Report bugs and missing features on the
+[issue tracker](https://github.com/TSGut/yonderdrake/issues).
+:::
 
-Yonderdrake adds fractional time derivatives, fading-memory operators, and
-nonlocal spatial operators to [UFL](https://docs.fenicsproject.org/ufl/main/)
-forms solved with [Firedrake](https://www.firedrakeproject.org/). You write an
-ordinary residual with a marker in it. Yonderdrake does the rest.
-Equations containing both a nonlocal time operator and a nonlocal space
-operator are supported as well.
+Yonderdrake adds fractional time derivatives, exponential memory, and
+fractional Laplacians to [UFL](https://docs.fenicsproject.org/ufl/main/)
+forms solved with [Firedrake](https://www.firedrakeproject.org/). A memory
+operator is a marker in the residual, and `TimeMemoryStepper` advances a
+residual that contains markers. A fractional Laplacian is a term in the
+residual and needs
+{ref}`matrix-free solver parameters <matrix-free-solver-parameters>`. One
+residual can contain a memory marker and a fractional Laplacian.
 
-```python
-F = (fd.inner(CaputoDerivative(u, 0.6), v) + fd.inner(u, v)) * fd.dx
-stepper = TimeMemoryStepper(F, BirkSong(48), t, dt, u)
-stepper.advance()
+```{literalinclude} ../../demos/fractional_time/caputo_relaxation.py
+:language: python
+:start-at: "residual = (inner(CaputoDerivative"
+:end-before: "while float(t)"
+:dedent: 4
 ```
+
+These lines are from `demos/fractional_time/caputo_relaxation.py`. The
+{doc}`quickstart` shows the whole script.
 
 ## What it supports
 
-- Caputo and initialized Riemann-Liouville time derivatives with full-history stepping, direct convolution quadrature or static memory
-  with $O(m)$ storage.
-- Single-exponential memory, including a
-  labelled Caputo-Fabrizio operator.
+- Caputo and Riemann-Liouville time derivatives of order $0<\alpha<1$. The
+  methods are full-history stepping, convolution quadrature, and diffusive
+  representations with $O(m)$ storage (static memory,
+  [Gutleb and Carrillo (2023)](https://doi.org/10.1016/j.jcp.2023.112522)).
+- Single-exponential memory, including the Caputo-Fabrizio operator.
 - Spectral (Dirichlet or Neumann), zero-exterior Riesz, and periodic Fourier
-  fractional Laplacians, each with its corresponding boundary or exterior realization.
-  The Riesz operator supports CG1 and CG2 on triangular 2D and tetrahedral 3D
-  meshes.
-- Direct 2D and 3D Caputo-Wismer wave support for power-law attenuation, with
-  heterogeneous density, volume and boundary sources, impedance boundaries,
-  PML, user-defined sensor arrays, exact adjoints, time reversal, and
+  fractional Laplacians of order $0<s<1$.
+- Caputo-Wismer waves with power-law attenuation in 2D and 3D. The model has
+  heterogeneous density, volume and boundary sources, impedance boundaries, a
+  perfectly matched layer, sensor arrays, exact adjoints, time reversal, and
   regularized inverse reconstruction.
-- Variable steps, MPI, PETSc options, and checkpoint/restart.
-- Spatial fractional operators combined with
+- Variable time steps, MPI, PETSc solver options, and checkpoint and restart.
+- Fractional Laplacians combined with
   [Irksome](https://www.firedrakeproject.org/Irksome/index.html) for classical
   time integration.
 
 ## Start here
 
 - {doc}`installation`: install into a Firedrake environment.
-- {doc}`quickstart`: the core workflow in one page.
+- {doc}`support`: tested platforms and versions.
+- {doc}`quickstart`: three complete programs.
+- {doc}`methods`: which operator and method to choose.
 - {ref}`guides-and-examples`: one capability at a time.
 - {doc}`gallery/index`: larger applications and their animations.
-- {ref}`mathematics-and-methods`: definitions, methods, and the papers behind them.
-- {doc}`api`: signatures and exact limitations.
+- {ref}`mathematics-and-methods`: definitions, methods, and their papers.
+- {doc}`api-reference`: signatures and docstrings.
 
 (guides-and-examples)=
 ## Guides and examples
 
-Each guide covers one capability and links to a runnable example.
+Each guide covers one capability and shows a runnable demo.
 
 - {doc}`examples/time-fractional-odes` and {doc}`examples/time-fractional-pdes`:
   fractional time derivatives.
@@ -66,8 +75,8 @@ Each guide covers one capability and links to a runnable example.
 - {doc}`theory/time-memory`: time derivatives, memory representations, and
   time stepping.
 - {doc}`theory/spectral-laplacian`, {doc}`theory/riesz-laplacian`, and
-  {doc}`theory/periodic-laplacian`: the spatial realizations.
-- {doc}`theory/conventions`: notation, normalizations, and terminology.
+  {doc}`theory/periodic-laplacian`: the three fractional Laplacians.
+- {doc}`theory/conventions`: notation and normalizations.
 - {doc}`references`: the complete bibliography.
 
 ```{toctree}
@@ -78,14 +87,14 @@ Each guide covers one capability and links to a runnable example.
 installation
 support
 quickstart
-methods
 notebooks
+methods
 ```
 
 ```{toctree}
 :hidden:
 :maxdepth: 2
-:caption: Nonlocal time operators
+:caption: Fractional time
 
 examples/time-fractional-odes
 examples/time-fractional-pdes
@@ -96,7 +105,7 @@ theory/time-memory
 ```{toctree}
 :hidden:
 :maxdepth: 2
-:caption: Nonlocal space operators
+:caption: Fractional space
 
 examples/spatial-operators
 theory/spectral-laplacian
@@ -122,6 +131,7 @@ examples/irksome
 
 examples/caputo-wismer-imaging
 gallery/index
+gallery/data-and-mpi
 ```
 
 ```{toctree}
@@ -129,7 +139,6 @@ gallery/index
 :maxdepth: 2
 :caption: Reference
 
-api
 api-reference
 theory/conventions
 examples/benchmarks

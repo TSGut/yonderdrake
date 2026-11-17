@@ -613,7 +613,7 @@ def _render(
     figure.text(
         0.038,
         0.965,
-        "A maze seen by three Laplacians",
+        "Steady source and sink in a maze",
         ha="left",
         va="top",
         color=INK,
@@ -740,7 +740,7 @@ def _render_animation(
     figure.text(
         0.038,
         0.965,
-        "Diffusion finds the maze",
+        "Transient source and sink in a maze",
         ha="left",
         va="top",
         color=INK,

@@ -228,3 +228,11 @@ def test_cq_configuration_requires_integer_corrections(corrections: object) -> N
 def test_cq_configuration_bounds_corrections(corrections: int) -> None:
     with pytest.raises(ValueError, match="between 0 and 16"):
         LubichCQ(num_corrections=corrections)
+
+
+@pytest.mark.unit
+def test_cq_description_cites_the_lubich_papers() -> None:
+    # Part II is Numer. Math. 52, 413-425 (1988).
+    assert LubichCQ().describe()["reference"] == (
+        "doi:10.1137/0517050; doi:10.1007/BF01398686; doi:10.1007/BF01462237"
+    )

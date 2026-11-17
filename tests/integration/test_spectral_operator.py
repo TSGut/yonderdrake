@@ -198,6 +198,114 @@ def test_spectral_validation_is_immediate() -> None:
         )
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("family", "degree"),
+    [("DG", 1), ("DG", 0), ("CR", 1), ("RT", 1)],
+)
+def test_spectral_rejects_spaces_other_than_continuous_lagrange(
+    family: str,
+    degree: int,
+) -> None:
+    mesh = fd.UnitSquareMesh(2, 2)
+    u = fd.Function(fd.FunctionSpace(mesh, family, degree))
+    with pytest.raises(NotImplementedError, match="continuous Lagrange"):
+        SpectralFractionalLaplacian(u, 0.5)
+    # The space check comes before the boundary-condition check, whose
+    # message would be misleading for a space without boundary nodes.
+    bc = fd.DirichletBC(u.function_space(), 0.0, "on_boundary")
+    with pytest.raises(NotImplementedError, match="continuous Lagrange"):
+        SpectralFractionalLaplacian(u, 0.5, bcs=bc)
+
+
+@pytest.mark.unit
+def test_spectral_rejects_mixed_and_discontinuous_quadrilateral_spaces() -> None:
+    mesh = fd.UnitSquareMesh(2, 2)
+    scalar = fd.FunctionSpace(mesh, "CG", 1)
+    with pytest.raises(NotImplementedError, match="continuous Lagrange"):
+        SpectralFractionalLaplacian(fd.Function(scalar * scalar), 0.5)
+    quadrilaterals = fd.UnitSquareMesh(2, 2, quadrilateral=True)
+    discontinuous = fd.FunctionSpace(quadrilaterals, "DQ", 1)
+    with pytest.raises(NotImplementedError, match="continuous Lagrange"):
+        SpectralFractionalLaplacian(fd.Function(discontinuous), 0.5)
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("dirichlet", [False, True])
+@pytest.mark.parametrize(
+    ("quadrilateral", "degree", "vector"),
+    [
+        (False, 2, False),
+        (False, 3, False),
+        (True, 1, False),
+        (True, 2, False),
+        (False, 2, True),
+    ],
+)
+def test_spectral_matches_eigendecomposition_on_continuous_lagrange_spaces(
+    quadrilateral: bool,
+    degree: int,
+    vector: bool,
+    dirichlet: bool,
+) -> None:
+    mesh = fd.UnitSquareMesh(3, 3, quadrilateral=quadrilateral)
+    x, y = fd.SpatialCoordinate(mesh)
+    scalar = fd.sin(fd.pi * x) * fd.sin(fd.pi * y) + 0.3 * x * y
+    if vector:
+        space = fd.VectorFunctionSpace(mesh, "CG", degree)
+        expression = fd.as_vector((scalar, x * (1.0 - x) + 0.1 * y))
+        zero = fd.Constant((0.0, 0.0))
+    else:
+        space = fd.FunctionSpace(mesh, "CG", degree)
+        expression = scalar
+        zero = fd.Constant(0.0)
+    u = fd.Function(space).interpolate(expression)
+    bcs = [fd.DirichletBC(space, zero, "on_boundary")] if dirichlet else []
+    for bc in bcs:
+        bc.zero(u)
+    order = 0.6
+    action = fd.assemble(
+        SpectralFractionalLaplacian(
+            u,
+            order,
+            bcs=bcs or None,
+            sinc_truncation_target=1.0e-9,
+            shift_cache="all",
+            shift_solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+        )
+    )
+
+    trial = fd.TrialFunction(space)
+    test = fd.TestFunction(space)
+    mass = fd.assemble(fd.inner(trial, test) * fd.dx)
+    stiffness = fd.assemble(fd.inner(fd.grad(trial), fd.grad(test)) * fd.dx)
+    mass_array = mass.petscmat.convert("dense").getDenseArray()
+    stiffness_array = stiffness.petscmat.convert("dense").getDenseArray()
+    size = mass_array.shape[0]
+    block = space.block_size
+    constrained = np.asarray(
+        [
+            block * node + component
+            for bc in bcs
+            for node in bc.nodes
+            for component in range(block)
+        ],
+        dtype=np.int64,
+    )
+    free = np.setdiff1d(np.arange(size), constrained)
+    eigenvalues, eigenvectors = scipy_linalg.eigh(
+        stiffness_array[np.ix_(free, free)],
+        mass_array[np.ix_(free, free)],
+    )
+    eigenvalues = np.where(eigenvalues < 1.0e-9, 0.0, eigenvalues)
+    values = u.dat.data_ro.reshape(-1)
+    coefficients = eigenvectors.T @ mass_array[np.ix_(free, free)] @ values[free]
+    reference = np.zeros(size)
+    reference[free] = eigenvectors @ (eigenvalues**order * coefficients)
+    error = np.max(np.abs(action.dat.data_ro.reshape(-1) - reference))
+    assert error < 1.0e-7 * np.max(np.abs(reference))
+
+
 @pytest.mark.verification
 def test_spectral_neumann_eigenfunction_and_constant_nullspace() -> None:
     mesh = fd.UnitIntervalMesh(16)
@@ -437,3 +545,35 @@ def test_spectral_stream_cache_has_bounded_setups() -> None:
     assert diagnostics["mass_solver_parameters"]["pc_type"] == "lu"
     second = fd.assemble(operator)
     np.testing.assert_allclose(second.dat.data_ro, first.dat.data_ro)
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("hexahedral", [False, True])
+def test_spectral_action_matches_generalized_eigendecomposition_in_3d(
+    hexahedral: bool,
+) -> None:
+    # Same dense interior eigendecomposition as the 1D and 2D test above, on
+    # tetrahedra and on hexahedra; measured agreement 6e-10 and 1e-10.
+    mesh = fd.UnitCubeMesh(3, 3, 3, hexahedral=hexahedral)
+    space = fd.FunctionSpace(mesh, "Q" if hexahedral else "CG", 1)
+    x, y, z = fd.SpatialCoordinate(mesh)
+    u = fd.Function(space).interpolate(
+        fd.sin(fd.pi * x) * fd.sin(fd.pi * y) * fd.sin(fd.pi * z)
+        + 0.3 * x * (1.0 - x) * y * (1.0 - y) * z * (1.0 - z)
+    )
+    bc = fd.DirichletBC(space, 0.0, "on_boundary")
+    order = 0.6
+    result = fd.assemble(
+        SpectralFractionalLaplacian(
+            u,
+            order,
+            bcs=bc,
+            sinc_truncation_target=1.0e-9,
+            shift_cache="all",
+            shift_solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+        )
+    )
+    reference = dense_reference(space, bc, u, order)
+    assert np.linalg.norm(reference) > 0.1
+    error = np.max(np.abs(result.dat.data_ro - reference))
+    assert error < 1.0e-7 * np.max(np.abs(reference))

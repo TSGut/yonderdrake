@@ -21,11 +21,13 @@ def main() -> None:
     """Run a relaxation problem over the representation's valid interval."""
     final_time = 1.0
     step_size = 0.02
+    # [docs-begin representation]
     representation = SumOfExponentials(
         target_error=1.0e-6,
         t_final=final_time,
         min_step=step_size,
     )
+    # [docs-end representation]
     mesh = UnitIntervalMesh(1)
     space = FunctionSpace(mesh, "CG", 1)
     u = Function(space, name="relaxation").assign(1.0)

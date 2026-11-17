@@ -219,7 +219,6 @@ def main(scenario: str) -> None:
         default=4,
         help="structured-grid refinement; 4 gives 96 by 112 cells",
     )
-    parser.add_argument("--modes", type=int, default=28)
     parser.add_argument("--dt", type=float, default=0.01)
     parser.add_argument("--final-time", type=float, default=4.8)
     parser.add_argument("--fps", type=int, default=15)
@@ -242,7 +241,6 @@ def main(scenario: str) -> None:
 
     import firedrake as fd
 
-    from yonderdrake import Diethelm2008
     from yonderdrake.applications import (
         CaputoWismerImpedanceBoundary,
         CaputoWismerMaterial,
@@ -402,7 +400,6 @@ def main(scenario: str) -> None:
             time,
             step_size,
             materials=materials,
-            representation=Diethelm2008(args.modes),
             volume_source=source_expression,
             boundaries=(boundary,),
             solver_parameters=solver_parameters,

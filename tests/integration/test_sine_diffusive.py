@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from math import cos, gamma, pi
 
 import numpy as np
 import pytest
@@ -14,6 +15,7 @@ from yonderdrake import (  # noqa: E402
     CaputoDerivative,
     Oscillator,
     Recurrence,
+    RiemannLiouvilleDerivative,
     SineDiffusive,
     TimeMemoryStepper,
 )
@@ -94,6 +96,63 @@ def test_variable_steps_match_independent_oscillator_update() -> None:
     ):
         assert fd.norm(field - float(expected)) < 2.0e-11
     assert stepper.solver_stats()["fields_per_mode"] == 2
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("marker", [CaputoDerivative, RiemannLiouvilleDerivative])
+def test_steps_match_closed_form_kernel_scheme(marker) -> None:
+    """Compare the stepper with a scheme that stores no oscillator state.
+
+    The sine representation replaces the Caputo kernel by
+    ``c * sum(w * sin(z * t) / z)``. The integral of that kernel is known in
+    closed form, so its convolution with a piecewise-linear ``u`` is a finite
+    sum. The Riemann-Liouville marker adds the exact initial-trace term.
+    """
+    alpha, reaction, step_size, num_modes = 0.6, 1.0, 0.05, 16
+    mesh = fd.UnitIntervalMesh(1)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    solution = fd.Function(space).assign(1.0)
+    test = fd.TestFunction(space)
+    time = fd.Constant(0.0)
+    residual = (
+        fd.inner(marker(solution, alpha), test) + reaction * fd.inner(solution, test)
+    ) * fd.dx
+    representation = SineDiffusive(num_modes)
+    stepper = TimeMemoryStepper(
+        residual,
+        representation,
+        time,
+        fd.Constant(step_size),
+        solution,
+    )
+    spectrum = representation.spectrum(alpha)
+    frequencies, weights = spectrum.frequencies, spectrum.weights
+    forcing_scale = 2.0 * cos(pi * alpha / 2.0) / pi
+
+    def kernel_integral(elapsed: float) -> float:
+        return forcing_scale * float(
+            np.sum(weights * (1.0 - np.cos(frequencies * elapsed)) / frequencies**2)
+        )
+
+    has_trace = marker is RiemannLiouvilleDerivative
+    values = [1.0]
+    for step in range(1, 11):
+        now = step * step_size
+        history = sum(
+            (values[index] - values[index - 1])
+            / step_size
+            * (
+                kernel_integral(now - (index - 1) * step_size)
+                - kernel_integral(now - index * step_size)
+            )
+            for index in range(1, step)
+        )
+        implicit = kernel_integral(step_size) / step_size
+        trace = now ** (-alpha) / gamma(1.0 - alpha) if has_trace else 0.0
+        values.append((implicit * values[-1] - history - trace) / (implicit + reaction))
+        stepper.advance()
+        time.assign(now)
+        assert fd.norm(solution - values[-1]) < 1.0e-11
 
 
 @pytest.mark.verification

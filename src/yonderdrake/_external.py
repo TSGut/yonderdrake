@@ -37,6 +37,11 @@ class LinearExternalOperator(AbstractExternalOperator):
         return current
 
     def invalidate_cache(self) -> None:
+        """Discard the data that the first application built.
+
+        The next application builds the data again. The counters of
+        ``diagnostics()`` restart at zero.
+        """
         self.operator_data["manager"] = None
 
     @assemble_method(0, (0,))
@@ -71,6 +76,17 @@ class LinearExternalOperator(AbstractExternalOperator):
     @assemble_method(1, (0, 1))
     @assemble_method(1, (1, 0))
     def assemble_jacobian(self, *, assembly_opts: Any = None) -> Any:
+        # SUSPECTED-FIREDRAKE-BUG(action-bcs): no workaround is applied here.
+        # This matrix is the derivative of the operator, so its Dirichlet rows
+        # and columns are zero, and Firedrake must impose the bcs of a solve.
+        # When the Jacobian of a solve is only ``inner(N, v)*dx``, Firedrake
+        # assembles it as ``Action(Matrix, Matrix)``. In 2026.4.1 (and, from
+        # the source, in 2026.10.0 and main) the in-place ``matMult`` then
+        # appears to fail, and the bcs appear to be stored on the product
+        # without being applied. Such a steady solve needs
+        # ``mat_type="matfree"``. Identity rows written here would not help:
+        # they break the transpose and adjoint of the operator.
+        # Tripwire: ``tests/integration/test_assembled_jacobian_bcs.py``.
         manager = self._manager()
         return assemble_linear_action_matrix(
             self,

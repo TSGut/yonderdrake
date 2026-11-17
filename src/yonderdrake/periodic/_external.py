@@ -82,7 +82,12 @@ class PeriodicApplyManager:
 
 
 class PeriodicExternalOperator(LinearExternalOperator):
-    """Primal nodal representation of the periodic Fourier multiplier."""
+    """The operator that :func:`~yonderdrake.PeriodicFractionalLaplacian` returns.
+
+    Assembly of the operator alone returns a
+    :class:`firedrake.function.Function`. The first application builds the data
+    that later applications reuse.
+    """
 
     basis_name = "periodic"
 
@@ -103,6 +108,43 @@ class PeriodicExternalOperator(LinearExternalOperator):
         return self._manager().apply_adjoint(self.argument_slots()[0])
 
     def diagnostics(self) -> dict[str, Any]:
+        """Return the FFT grid and the application count of the operator.
+
+        Returns
+        -------
+        dict
+            A new dictionary with the keys below.
+
+        Notes
+        -----
+        ``shape``
+            The number of grid points in each direction.
+        ``lengths``
+            The side length of the periodic cell in each direction.
+        ``spacing``
+            The grid spacing in each direction.
+        ``fft_backend``
+            ``'numpy-serial'`` on one MPI rank and ``'numpy-mpi-slab'`` on
+            several.
+        ``applications``
+            The number of applications of the operator.
+        ``ranks``
+            The number of MPI ranks of the mesh.
+
+        On several MPI ranks, the dictionary has five more keys after the first
+        application:
+
+        ``decomposition``
+            ``'slab-alltoallv'``.
+        ``replicated_grid_map``
+            ``False``.
+        ``local_grid_map_values``
+            The number of grid-map entries on the calling MPI rank.
+        ``local_real_values``
+            The number of real grid values on the calling MPI rank.
+        ``local_fourier_values``
+            The number of Fourier coefficients on the calling MPI rank.
+        """
         manager = self.operator_data.get("manager")
         if manager is not None:
             return manager.diagnostics()

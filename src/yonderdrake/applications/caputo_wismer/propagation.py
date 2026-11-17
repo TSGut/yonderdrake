@@ -89,7 +89,22 @@ def _material_model(
 
 @dataclass(frozen=True, slots=True)
 class CaputoWismerPropagation:
-    """Fields and observations returned by one propagation."""
+    """Hold the result of :meth:`CaputoWismerModel.propagate`.
+
+    The object stores each parameter as an attribute of the same name.
+
+    Parameters
+    ----------
+    final_pressure : firedrake.Function
+        The pressure after the last step.
+    sensor_data : numpy.ndarray or None
+        The sensor values at every time of the model, time zero included: an
+        array of shape ``(num_steps + 1, num_sensors)``. ``None`` for a model
+        without sensors.
+    field_history : tuple of firedrake.Function
+        The pressure at every time of the model when the call passed
+        ``record_history=True``. Empty otherwise.
+    """
 
     final_pressure: Any
     sensor_data: np.ndarray | None
@@ -109,7 +124,132 @@ class _PreparedArraySource:
 
 
 class CaputoWismerModel:
-    """A conservative acoustic model and its exact discrete adjoint."""
+    r"""Propagate a pressure over a fixed time grid and apply the exact transpose.
+
+    The model discretizes the equation in
+    :doc:`/examples/caputo-wismer-imaging` and assembles its matrices at
+    construction. :meth:`propagate` is the forward map from an initial
+    pressure to sensor data. :meth:`adjoint_covector` is the transpose of the
+    discrete forward map.
+
+    Parameters
+    ----------
+    space : firedrake.FunctionSpace
+        The space of the pressure: scalar ``CG`` on a mesh in 2D or 3D.
+    materials : sequence of ~yonderdrake.applications.CaputoWismerMaterial
+        The materials, at least one.
+    dt : float
+        The timestep, finite and positive.
+    num_steps : int
+        The number of steps, at least 1.
+    sensors : ~yonderdrake.applications.SensorArray, optional
+        The sensors, on ``space``. :meth:`adjoint_covector` and
+        :meth:`adjoint` need them.
+    sources : sequence, default ``()``
+        :class:`~yonderdrake.applications.CaputoWismerSource` and
+        :class:`~yonderdrake.applications.CaputoWismerArraySource` objects.
+    boundaries : sequence, default ``()``
+        :class:`~yonderdrake.applications.CaputoWismerImpedanceBoundary`
+        objects.
+    pml : ~yonderdrake.applications.CaputoWismerPML, optional
+        A perfectly matched layer. It selects the trapezoidal update of a
+        first-order system.
+    attenuation : {'dissipative', 'none', 'reversed'}, default 'dissipative'
+        ``'dissipative'`` keeps the fractional term. ``'none'`` removes it.
+        ``'reversed'`` changes its sign
+        (:ref:`time-reversal-and-attenuation-compensation`).
+    attenuation_filter_length : float, optional
+        The length of the Helmholtz filter of the fractional term, finite and
+        positive. ``'reversed'`` requires it, and the other two values take
+        none.
+    attenuation_filter_order : int, default 2
+        The number of applications of the filter at each step, at least 1.
+    num_modes : int, default 32
+        The number of memory modes of the default representation, at least 1.
+    representation : object, optional
+        A representation with positive rates, such as
+        :class:`~yonderdrake.SumOfExponentials`. The default is
+        :class:`~yonderdrake.BirkSong` with ``num_modes`` memory modes.
+    stiffness_theta : float, optional
+        The Newmark parameter :math:`\beta` of a model without ``pml``, from 0
+        through 1. The default 0 is the explicit central difference, which
+        needs a ``dt`` within the CFL limit of the mesh.
+    solver_parameters : dict, optional
+        The PETSc options of the linear solve of each step. The default is LU
+        on one MPI rank, and GMRES with block Jacobi and ILU on several.
+
+    Attributes
+    ----------
+    space, sensors, pml, attenuation, attenuation_filter_order
+        The arguments of the same name.
+    dt, attenuation_filter_length : float
+        The arguments of the same name as ``float``.
+    num_steps, num_modes : int
+        The arguments of the same name.
+    materials, sources, boundaries : tuple
+        The arguments of the same name as tuples.
+    representation : object
+        The representation in use.
+    stiffness_theta : float or None
+        The Newmark parameter. ``None`` for a model with ``pml``.
+    solver_parameters : dict
+        A copy of the PETSc options in use.
+    dimension : int
+        The dimension of the mesh, 2 or 3.
+
+    Raises
+    ------
+    RuntimeError
+        If Firedrake is not installed.
+    NotImplementedError
+        If ``space`` is not a scalar ``CG`` space, if the mesh is neither 2D
+        nor 3D, or if ``representation`` is a
+        :class:`~yonderdrake.SineDiffusive` object.
+    TypeError
+        If ``dt``, ``stiffness_theta`` or ``attenuation_filter_length`` is not
+        a real number, or if ``pml`` is not a
+        :class:`~yonderdrake.applications.CaputoWismerPML` object.
+    TypeError
+        If ``materials``, ``sources`` or ``boundaries`` holds an object of
+        another class.
+    ValueError
+        If ``dt`` or ``attenuation_filter_length`` is not finite and positive,
+        or if ``num_steps``, ``num_modes`` or ``attenuation_filter_order`` is
+        not a positive ``int``.
+    ValueError
+        If ``stiffness_theta`` is outside the closed interval :math:`[0, 1]`,
+        or if it is given together with ``pml``.
+    ValueError
+        If ``attenuation`` has a value outside its list, if it is
+        ``'reversed'`` without ``attenuation_filter_length``, or if it has
+        another value with ``attenuation_filter_length``.
+    ValueError
+        If ``sensors`` or the array of an array source is on another space.
+    ValueError
+        If ``pml`` does not hold one damping field for each axis of the mesh.
+    ValueError
+        If ``materials`` is empty, or if the ``alpha`` of a material is outside
+        the open interval :math:`(0, 1)`.
+    ValueError
+        If a signal of a source does not have one finite value for each time of
+        the model.
+    ValueError
+        If a volume source has a ``boundary_id``.
+    ValueError
+        With :class:`~yonderdrake.SumOfExponentials`, if ``dt`` is below
+        ``min_step`` or ``num_steps * dt`` exceeds ``t_final``.
+
+    Notes
+    -----
+    A model without ``pml`` uses the Newmark update with
+    :math:`\gamma = 1/2`. A model with ``pml`` advances the pressure, the
+    velocity and the PML fields with the trapezoidal rule, and
+    ``stiffness_theta`` does not apply. Both updates average the fractional
+    term over two time levels.
+
+    With ``pml`` and its ``outer_boundary`` set, the model sets the pressure
+    to zero on the boundary of the mesh.
+    """
 
     def __init__(
         self,
@@ -950,7 +1090,29 @@ class CaputoWismerModel:
         *,
         record_history: bool = False,
     ) -> CaputoWismerPropagation:
-        """Advance an initial pressure and configured time-dependent sources."""
+        """Advance an initial pressure over all steps of the model.
+
+        The sources of the model drive the equation. The initial velocity is
+        zero.
+
+        Parameters
+        ----------
+        initial_pressure : firedrake.Function
+            The pressure at time zero, on ``space``. The method leaves it
+            unchanged.
+        record_history : bool, default False
+            Pass ``True`` to keep a copy of the pressure at every time.
+
+        Returns
+        -------
+        ~yonderdrake.applications.CaputoWismerPropagation
+            The final pressure, the sensor data and the recorded history.
+
+        Raises
+        ------
+        ValueError
+            If ``initial_pressure`` is on another space.
+        """
         if initial_pressure.function_space() != self.space:
             raise ValueError("initial_pressure must belong to the model space")
         current = initial_pressure.copy(deepcopy=True)
@@ -1220,7 +1382,30 @@ class CaputoWismerModel:
         return adjoint_pressure
 
     def adjoint_covector(self, sensor_values: Any) -> Any:
-        """Apply the exact transpose of the initial-pressure observation map."""
+        """Apply the transpose of the map from the initial pressure to sensor data.
+
+        The map is that of :meth:`propagate` for a model without sources. The
+        transpose acts on the coefficient vectors and is exact for the discrete
+        update.
+
+        Parameters
+        ----------
+        sensor_values : numpy.ndarray
+            Finite values of shape ``(num_steps + 1, num_sensors)``.
+
+        Returns
+        -------
+        firedrake.Cofunction
+            A cofunction on the dual of ``space``. Its pairing with an initial
+            pressure equals the sum of ``sensor_values`` times the sensor data of
+            that pressure.
+
+        Raises
+        ------
+        ValueError
+            If the model has no sensors, or if ``sensor_values`` does not have the
+            stated shape or holds a value that is not finite.
+        """
         if self.sensors is None:
             raise ValueError("the model has no sensor array")
         values = np.asarray(sensor_values, dtype=np.float64)
@@ -1369,7 +1554,26 @@ class CaputoWismerModel:
         return result
 
     def adjoint(self, sensor_values: Any) -> Any:
-        """Return the spatial L2 representative of the discrete adjoint."""
+        """Return the :math:`L^2` representative of :meth:`adjoint_covector`.
+
+        The method solves a mass system with the cofunction as right-hand side.
+
+        Parameters
+        ----------
+        sensor_values : numpy.ndarray
+            Finite values of shape ``(num_steps + 1, num_sensors)``.
+
+        Returns
+        -------
+        firedrake.Function
+            A field on ``space``.
+
+        Raises
+        ------
+        ValueError
+            If the model has no sensors, or if ``sensor_values`` does not have the
+            stated shape or holds a value that is not finite.
+        """
         covector = self.adjoint_covector(sensor_values)
         result = self._function("initial_pressure_adjoint")
         self._l2_mass_solver.solve(result, covector)

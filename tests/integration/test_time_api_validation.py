@@ -185,6 +185,76 @@ def test_auxiliary_requires_one_scalar_marker() -> None:
         )
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "representation",
+    [
+        pytest.param(FullHistory(), id="full-history"),
+        pytest.param(LubichCQ(), id="lubich-cq"),
+        pytest.param(FastObliviousCQ(), id="fast-cq"),
+        pytest.param(AlikhanovL21Sigma(), id="alikhanov"),
+    ],
+)
+def test_direct_method_names_itself_on_a_discontinuous_space(
+    representation,
+) -> None:
+    mesh = fd.UnitIntervalMesh(1)
+    space = fd.FunctionSpace(mesh, "DG", 0)
+    u = fd.Function(space)
+    test = fd.TestFunction(space)
+    residual = fd.inner(CaputoDerivative(u, 0.5), test) * fd.dx
+    with pytest.raises(NotImplementedError) as raised:
+        TimeMemoryStepper(
+            residual,
+            representation,
+            fd.Constant(0.0),
+            fd.Constant(0.1),
+            u,
+        )
+    message = str(raised.value)
+    assert "continuous Lagrange" in message
+    assert message.startswith(type(representation).__name__ + " stepping")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "representation",
+    [
+        pytest.param(FullHistory(), id="full-history"),
+        pytest.param(LubichCQ(), id="lubich-cq"),
+        pytest.param(FastObliviousCQ(), id="fast-cq"),
+        pytest.param(AlikhanovL21Sigma(), id="alikhanov"),
+    ],
+)
+def test_direct_methods_take_no_formulation(representation) -> None:
+    mesh = fd.UnitIntervalMesh(1)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    u = fd.Function(space)
+    test = fd.TestFunction(space)
+    residual = fd.inner(CaputoDerivative(u, 0.5), test) * fd.dx
+
+    def build(**options):
+        return TimeMemoryStepper(
+            residual,
+            representation,
+            fd.Constant(0.0),
+            fd.Constant(0.1),
+            u,
+            **options,
+        )
+
+    for formulation in (
+        Recurrence(interpolant="linear"),
+        Recurrence(),
+        AuxiliaryODE(),
+        Oscillator(),
+    ):
+        with pytest.raises(NotImplementedError, match="takes no formulation"):
+            build(formulation=formulation)
+    assert build().formulation is None
+    assert build(formulation=None).formulation is None
+
+
 @pytest.mark.verification
 def test_formulation_and_representation_are_validated() -> None:
     mesh = fd.UnitIntervalMesh(1)
@@ -204,7 +274,7 @@ def test_formulation_and_representation_are_validated() -> None:
             u,
             formulation=object(),
         )
-    with pytest.raises(NotImplementedError, match="eliminated"):
+    with pytest.raises(NotImplementedError, match="takes no formulation"):
         TimeMemoryStepper(
             residual,
             FullHistory(),

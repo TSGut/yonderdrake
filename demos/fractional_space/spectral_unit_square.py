@@ -25,6 +25,7 @@ def main() -> None:
     u = Function(space, name="eigenfunction").interpolate(sin(pi * x) * sin(pi * y))
     bc = DirichletBC(space, 0.0, "on_boundary")
     order = 0.6
+    # [docs-begin operator]
     operator = SpectralFractionalLaplacian(
         u,
         order,
@@ -33,6 +34,7 @@ def main() -> None:
         shift_cache="all",
         shift_solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
     )
+    # [docs-end operator]
     action = assemble(operator)
     continuum = Function(space).interpolate((2.0 * pi**2) ** order * u)
     relative_error = norm(action - continuum) / norm(continuum)

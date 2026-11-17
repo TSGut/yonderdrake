@@ -1,16 +1,17 @@
 (time-derivatives)=
 # Caputo and Riemann-Liouville derivatives
 
-Both time derivatives are symbolic markers. They record *which* derivative you
-want. The representation and formulation decide how it is computed. Orders are
-immutable and satisfy $0<\alpha<1$.
+Both time derivatives are symbolic markers. A marker records which derivative
+the residual contains. The representation and the formulation decide how the
+stepper computes it. The order $\alpha$ is fixed at construction and satisfies
+$0<\alpha<1$.
 
 ```{figure} ../_static/visuals/derivative-initial-trace.svg
 :alt: A constant input has zero Caputo derivative and a decaying Riemann-Liouville initial-trace term
 :class: doc-figure
 
-For the same constant input, Caputo annihilates the initial value while the
-Riemann-Liouville derivative retains its singular initial-trace term.
+For the same constant input, the Caputo derivative is zero and the
+Riemann-Liouville derivative keeps its singular initial-trace term.
 ```
 
 ## Caputo
@@ -26,6 +27,7 @@ $$
 `CaputoDerivative(u, alpha)` marks this. The Caputo derivative of a constant
 is zero, so classical initial data need no special treatment.
 
+(riemann-liouville-initial-trace)=
 ## Riemann-Liouville
 
 The supported left derivative with lower limit $t_0$ is
@@ -46,28 +48,36 @@ $$
 +\frac{u(t_0)}{\Gamma(1-\alpha)}(t-t_0)^{-\alpha}.
 $$
 
+The second term is the initial-trace term.
 `RiemannLiouvilleDerivative(u, alpha)` approximates the Caputo part with the
-chosen representation and adds the initial-trace term **exactly**. A nonzero
-constant retains this trace contribution.
+chosen representation or direct method and adds the initial-trace term in
+closed form. The Riemann-Liouville derivative of a nonzero constant is
+therefore nonzero.
 
-Construction snapshots $t_0$ and $u(t_0)$. `reset(u0, t0=...)` replaces both.
-Evaluation at $t_0$, arbitrary prehistory, and fractional-integral initial
-data are not currently supported. The equivalence used here follows
+Construction records $t_0$ and $u(t_0)$ from the values of `t` and `u` at that
+moment. `stepper.reset(u0, t0=...)` replaces both. The marker does not support
+evaluation at $t_0$, arbitrary prehistory, or fractional-integral initial
+data. The splitting follows
 [Yuan, Gao, Xiu, and Shi (2020)](https://doi.org/10.11948/20190317).
 
+`AlikhanovL21Sigma` rejects Riemann-Liouville markers
+({ref}`supported-combinations`).
+
+(markers-wrap-the-stepped-field)=
 ## Markers must wrap the stepped field
 
-Marker replacement happens before form compilation and differentiation, so the
-marker has to sit directly on `u`. Fixed spatial UFL operators may surround
-it:
+The stepper replaces each marker before form compilation and differentiation,
+so the marker has to wrap `u` itself. Fixed spatial UFL operators go around
+the marker:
 
 ```python
 Du = CaputoDerivative(u, alpha)
 F_damping = b * fd.inner(fd.grad(Du), fd.grad(v)) * fd.dx
 ```
 
-This is the weak form of $-b\Delta D_C^\alpha u$. Wrapping a transformed
-expression instead of `u` is currently unsupported.
+This is the weak form of $-b\Delta D_C^\alpha u$. A marker that wraps a
+transformed expression, such as `CaputoDerivative(fd.grad(u), alpha)`, raises
+`ValueError`.
 
 The justification is commutation. Let $L$ be a linear, time-independent
 spatial operator on a fixed domain. If $u$ is regular enough for $L$ to pass
@@ -77,21 +87,12 @@ $$
 L D_C^\alpha u=D_C^\alpha L u,
 $$
 
-and for the Riemann-Liouville marker the classical trace must additionally
-lie in the domain of $L$. Time-dependent or nonlinear spatial operators,
-moving domains, and incompatible boundary realizations break this and are
-unsupported.
+and for the Riemann-Liouville marker the classical trace must also
+lie in the domain of $L$. Time-dependent or nonlinear spatial operators and
+moving domains break this identity. Do not place a marker inside them.
 
 ## Multi-term damping
 
-With fixed indicator functions $\chi_m(x)$ over a material partition, the
-recurrence path supports several orders in one residual:
-
-$$
-(u_{tt},v)+(c^2(x)\nabla u,\nabla v)
-+\sum_m(b_m\chi_m\nabla D_C^{\alpha_m}u,\nabla v)=(f,v).
-$$
-
-Each order owns its own diffusive representation. All terms share the field
-and the time increment. The head demos in the {doc}`../gallery/index` use this
-form.
+One residual can contain markers of several orders, for example one per
+material. {ref}`several-orders-in-one-residual` gives the weak form and its
+restrictions.

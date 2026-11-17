@@ -16,13 +16,101 @@ from yonderdrake.time.stepper import TimeMemoryStepper
 
 
 class CaputoWismerStepper:
-    """Advance a heterogeneous Caputo-Wismer wave equation.
+    r"""Advance the Caputo-Wismer wave equation one step at a time.
 
-    The wave operator uses the Newmark update with ``beta = stiffness_theta``
-    and ``gamma = 1/2``: second order and free of numerical dissipation for
-    every ``stiffness_theta``, explicit for ``0`` and unconditionally stable
-    from ``1/4``. The fractional attenuation is evaluated at the end of each
-    step by the time-memory stepper.
+    The class builds the residual of the equation in
+    :doc:`/examples/caputo-wismer-imaging` and passes it to
+    :func:`~yonderdrake.TimeMemoryStepper`. The wave operator uses the Newmark
+    update with :math:`\beta` equal to ``stiffness_theta`` and
+    :math:`\gamma = 1/2`. The stepper evaluates the fractional term at the end
+    of each step.
+
+    Parameters
+    ----------
+    u : firedrake.Function
+        The pressure, on a scalar ``CG`` space. Its value at construction is
+        the initial pressure.
+    t : firedrake.Constant or float
+        The time at the start of the next step. Assign ``t + dt`` to it after
+        each :meth:`advance`. A float cannot be assigned, so it permits one
+        step only. Pass a :class:`~firedrake.constant.Constant` for a time
+        loop.
+    dt : firedrake.Constant or float
+        The timestep.
+    materials : sequence of ~yonderdrake.applications.CaputoWismerMaterial
+        The materials, at least one.
+    representation : object, optional
+        A representation or a direct method, as
+        :func:`~yonderdrake.TimeMemoryStepper` takes it. The default is
+        :class:`~yonderdrake.BirkSong` with ``num_modes`` memory modes.
+    num_modes : int, default 32
+        The number of memory modes of the default representation, at least 1.
+    volume_source : ufl.core.expr.Expr, optional
+        The volume load :math:`f`. The default is a new field with the value
+        zero, stored as the attribute ``volume_source``.
+    boundary_source : ufl.core.expr.Expr, optional
+        The boundary load :math:`g` on the whole boundary. The default is a new
+        field with the value zero, stored as the attribute ``boundary_source``.
+    boundaries : sequence, default ``()``
+        :class:`~yonderdrake.applications.CaputoWismerImpedanceBoundary`
+        objects.
+    initial_velocity : float or ufl.core.expr.Expr, default 0.0
+        The time derivative of the pressure at the initial time.
+    bcs : firedrake.DirichletBC or sequence of firedrake.DirichletBC, optional
+        Dirichlet conditions on the space of ``u``.
+    stiffness_theta : float, default 0.25
+        The Newmark parameter :math:`\beta`, from 0 through 1. The update is
+        unconditionally stable for :math:`\beta \geq 1/4`.
+    solver_parameters : dict, optional
+        The PETSc options of the nonlinear solver.
+    appctx : dict, optional
+        The application context of the nonlinear solver.
+
+    Attributes
+    ----------
+    u, t, dt, representation
+        The arguments of the same name, with the default representation
+        filled in.
+    materials, boundaries : tuple
+        The arguments of the same name as tuples.
+    previous, older : firedrake.Function
+        The pressure one step and two steps before ``u``.
+    volume_source, boundary_source
+        The two loads. Assign new values to the default fields before each
+        :meth:`advance` to drive the equation.
+    residual : ufl.form.Form
+        The residual that :func:`~yonderdrake.TimeMemoryStepper` received.
+
+    Raises
+    ------
+    RuntimeError
+        If Firedrake is not installed.
+    TypeError
+        If ``materials`` or ``boundaries`` holds an object of another class, or
+        if ``stiffness_theta`` is not a real number.
+    ValueError
+        If ``materials`` is empty, if ``num_modes`` is not a positive ``int``,
+        or if ``stiffness_theta`` is outside the closed interval
+        :math:`[0, 1]`.
+    NotImplementedError
+        If ``u`` is not on a scalar ``CG`` space, or if ``representation`` is a
+        :class:`~yonderdrake.SineDiffusive` object.
+
+    Notes
+    -----
+    The constructor also raises under the conditions of
+    :func:`~yonderdrake.TimeMemoryStepper`.
+
+    Without damping, the update is second order and has no numerical
+    dissipation for every :math:`\beta`. The stepper evaluates the fractional
+    term at the end of each step, so the update with damping is first order.
+    It uses the second difference of a uniform time grid, so keep ``dt``
+    constant.
+
+    The start is second order: the constructor solves a mass system for the
+    initial acceleration. That solve reads the loads at construction. It
+    assumes Dirichlet values that are constant in time and sets the
+    acceleration to zero on their part of the boundary.
     """
 
     def __init__(
@@ -256,10 +344,29 @@ class CaputoWismerStepper:
 
     @property
     def fractional_stepper(self) -> Any:
+        """The stepper object from :func:`~yonderdrake.TimeMemoryStepper`.
+
+        :ref:`stepper-objects` documents its methods.
+        """
         return self._stepper
 
     def advance(self) -> None:
-        """Advance one step and commit the two physical wave histories."""
+        """Solve for ``u`` at the end of the step and shift the stored pressures.
+
+        The method leaves ``t`` unchanged. Assign ``t + dt`` to ``t`` after the
+        call.
+
+        Raises
+        ------
+        RuntimeError
+            If ``t`` did not move after the last accepted step.
+
+        Notes
+        -----
+        The method calls ``advance()`` of :attr:`fractional_stepper` and raises
+        under its conditions (:ref:`stepper-objects`). After a failed solve,
+        ``previous`` and ``older`` keep their values.
+        """
         self._stepper.advance()
         self.older.assign(self.previous)
         self.previous.assign(self.u)
@@ -271,11 +378,33 @@ class CaputoWismerStepper:
         initial_velocity: Any = 0.0,
         t0: Any = None,
     ) -> None:
-        """Reset the wave field, velocity, and fractional memory."""
+        """Start again from a new initial pressure.
+
+        The method assigns ``u0`` to ``u`` and ``previous``, computes ``older`` as
+        the constructor does, and clears the memory of the fractional term.
+
+        Parameters
+        ----------
+        u0 : firedrake.Function or float
+            The new initial pressure.
+        initial_velocity : float or ufl.core.expr.Expr, default 0.0
+            The time derivative of the pressure at the initial time.
+        t0 : float, optional
+            The new initial time. The method assigns it to ``t``. When omitted,
+            ``t`` keeps its value and becomes the initial time.
+        """
         self.u.assign(u0)
         self.previous.assign(self.u)
         self._start_three_level_history(initial_velocity)
         self._stepper.reset(self.u, t0=t0)
 
     def solver_stats(self) -> dict[str, Any]:
+        """Return the solver counters of :attr:`fractional_stepper`.
+
+        Returns
+        -------
+        dict
+            A copy of the dictionary that ``solver_stats()`` of the stepper object
+            returns (:ref:`stepper-objects`).
+        """
         return dict(self._stepper.solver_stats())

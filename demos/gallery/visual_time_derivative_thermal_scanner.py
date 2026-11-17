@@ -65,8 +65,8 @@ def main() -> None:
     import firedrake as fd
 
     from yonderdrake import (
+        BirkSong,
         CaputoDerivative,
-        Diethelm2008,
         RiemannLiouvilleDerivative,
         TimeMemoryStepper,
     )
@@ -125,7 +125,7 @@ def main() -> None:
     for name in ("Caputo", "Riemann–Liouville"):
         fractional_steppers[name] = TimeMemoryStepper(
             fractional_residuals[name],
-            Diethelm2008(args.modes),
+            BirkSong(args.modes),
             time,
             step_size,
             fields[name],
@@ -359,7 +359,7 @@ def main() -> None:
             sensor_axis.set_xlabel("time")
         sensor_lines.append(row_sensor_lines)
     movie_figure.suptitle(
-        "Three thermal memories",
+        "A moving heat source on a torus",
         x=0.055,
         y=0.970,
         ha="left",

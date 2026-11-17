@@ -1,37 +1,43 @@
 # Fractional space
 
-All three spatial operators are external UFL operators. Build one and use it
-as an ordinary term. Each supplies its action matrix-free, so every solve
-whose residual contains one needs `mat_type="matfree"` and a preconditioner
-that does not assemble the Jacobian, for example
-
-```python
-solver_parameters = {
-    "snes_type": "ksponly",
-    "mat_type": "matfree",
-    "ksp_type": "gmres",
-    "pc_type": "python",
-    "pc_python_type": "firedrake.MassInvPC",
-}
-```
-
-passed to `TimeMemoryStepper`, `irksome.TimeStepper`, or `fd.solve`. With
-Firedrake's default assembled Jacobian the operator is probed once per degree
-of freedom and the default preconditioner then fails. See
-{doc}`solvers-and-mpi`.
+Yonderdrake has three spatial operators. Each one is a UFL term: build it
+from the field and use it in a residual. A solve that contains a spatial
+operator needs {ref}`matrix-free solver parameters
+<matrix-free-solver-parameters>`.
 
 (spectral-vs-riesz)=
 ## Choosing a spatial realization
 
-`SpectralFractionalLaplacian` raises the eigenvalues of a chosen Dirichlet
-operator,
+Choose the operator by the physical model:
+
+| Physical model | Operator | Requirements | MPI |
+| --- | --- | --- | --- |
+| Fractional power of the Dirichlet Laplacian on a bounded domain | `SpectralFractionalLaplacian(u, s, bcs=bc)` | `CG` or `Q` space, scalar, vector or tensor, in 1D, 2D or 3D. Homogeneous Dirichlet `bcs` on the whole boundary. | Yes |
+| Insulated boundary | `SpectralFractionalLaplacian(u, s)` | The same spaces. No `bcs`, which selects the Neumann condition. | Yes |
+| Field that is zero outside the domain | `RieszFractionalLaplacian(u, s)` | Scalar CG1 or CG2 space on affine triangles in 2D or affine tetrahedra in 3D. `bcs` for $s\geq1/2$. | `matfree` and `hmatrix` backends |
+| Periodic cell | `PeriodicFractionalLaplacian(u, s)` | Scalar degree-one space on a uniform, fully periodic interval, quadrilateral rectangle, or hexahedral box. No `bcs`. | Yes |
+
+The operators differ in the cost of one application:
+
+| Operator | Cost of one application |
+| --- | --- |
+| Spectral | One shifted elliptic solve for each sinc node |
+| Riesz, `matfree` backend | $O(N^2)$ kernel evaluations for $N$ degrees of freedom |
+| Riesz, `dense` or `hmatrix` backend | One matrix product, after one assembly |
+| Periodic | One forward and one inverse FFT |
+
+The three operators have different definitions.
+`SpectralFractionalLaplacian` applies the fractional power of the Laplacian
+with a homogeneous boundary condition $B$ on $\partial\Omega$. Without `bcs`,
+$B$ is the Neumann condition. With `bcs`, $B$ is the Dirichlet condition.
+With eigenpairs $(\lambda_k,q_k)$ of that Laplacian,
 
 $$
-(-\Delta_D)^su=\sum_k\lambda_k^s(u,q_k)q_k,
+(-\Delta_B)^su=\sum_k\lambda_k^s(u,q_k)q_k .
 $$
 
-while `RieszFractionalLaplacian` applies the whole-space singular integral to
-the zero extension,
+`RieszFractionalLaplacian` applies the whole-space singular integral to the
+zero extension:
 
 $$
 C_{2,s}\operatorname{PV}\int_{\mathbb R^2}
@@ -47,137 +53,171 @@ $$
 k_L=2\pi(k_1/L_1,\ldots,k_d/L_d).
 $$
 
-The three realizations have different domains, eigenfunctions, boundary
-behaviour, numerical parameters, and solvers. Dirichlet and zero-exterior
-realizations remain distinct under a homogeneous trace. Periodic tiling defines
-a third problem.
+The spectral operator with Dirichlet `bcs` differs from the Riesz operator,
+even for a field that is zero on $\partial\Omega$.
 
 ```{figure} ../_static/visuals/spatial-realizations.svg
 :alt: Dirichlet spectral, zero-exterior Riesz, and periodic Fourier fractional Laplacians
 :class: doc-figure
 
 The same field on the same square produces three different responses. The
-Dirichlet spectral and zero-exterior Riesz realizations are shown on triangular
-meshes. The periodic Fourier realization is shown on the uniform quadrilateral
-periodic mesh required by its discrete Fourier transform.
+spectral panel uses Dirichlet `bcs`. The spectral and Riesz panels use
+triangular meshes. The periodic panel uses the uniform quadrilateral periodic
+mesh that the operator requires.
 ```
 
-The {ref}`maze gallery experiment <fractional-maze-gallery>` gives another
-comparison of the classical, spectral, and zero-exterior Riesz operators on the
-same domain.
+The {ref}`maze gallery experiment <fractional-maze-gallery>` compares the
+classical, spectral, and zero-exterior Riesz operators on one domain.
 
 ## Spectral, Dirichlet or Neumann
 
-Pass the homogeneous boundary condition explicitly:
+Pass `bcs` to select the homogeneous Dirichlet realization.
+`demos/fractional_space/spectral_unit_square.py` builds the operator for
+$s=0.6$:
 
-```python
-Lu = SpectralFractionalLaplacian(
-    u,
-    0.4,
-    bcs=bc,
-    sinc_truncation_target=1.0e-6,
-    shift_cache="all",
-)
-F = (fd.inner(CaputoDerivative(u, alpha), v) + fd.inner(Lu, v)) * fd.dx
+```{literalinclude} ../../../demos/fractional_space/spectral_unit_square.py
+:language: python
+:start-after: "[docs-begin operator]"
+:end-before: "[docs-end operator]"
+:dedent: 4
 ```
 
-Omit `bcs` for natural homogeneous Neumann conditions. Constants then form the
-zero eigenspace. A steady problem needs compatible forcing and a fixed mean,
-as in the {ref}`maze gallery experiment <fractional-maze-gallery>`.
+{doc}`../quickstart` uses the operator in a time-fractional residual.
 
-Inspect `Lu.diagnostics()` for node count and shifted-solver reuse. The
-refinement order is in {doc}`refining`.
+The operator has these requirements:
 
-Use `shift_cache="all"` for repeated small problems and `"stream"` for bounded
-storage.
+- The function space is continuous Lagrange, `CG` or `Q`: scalar, vector, or
+  tensor. Any other element family raises `NotImplementedError`.
+- Dirichlet `bcs` are homogeneous and cover the whole boundary.
+
+The tests cover degrees 1 to 3 on triangles and degrees 1 and 2 on
+quadrilaterals.
+
+Omit `bcs` to select the Neumann realization. Constants then form the zero
+eigenspace. A steady Neumann problem needs a compatible source and a fixed
+mean, as in the {ref}`maze gallery experiment <fractional-maze-gallery>`.
+
+The operator has two solver controls:
+
+- `shift_cache="stream"`, the default, keeps two shifted solvers and bounds
+  the storage. `shift_cache="all"` keeps one solver for each sinc node. Use
+  it for a small problem that applies the operator many times.
+- `shift_solver_parameters` and `mass_solver_parameters` are separate PETSc
+  dictionaries. Both default to LU ({doc}`solvers-and-mpi`).
+
+`operator.diagnostics()` reports the sinc node count and the reuse of shifted
+solvers ({ref}`spatial-operator-objects`). {doc}`refining` gives the
+refinement sequence.
 
 ## Riesz, zero exterior
 
-For $s<1/2$ no boundary trace is required:
+The operator extends the field by zero outside the polygonal or polyhedral
+domain. `demos/fractional_space/riesz_zero_exterior.py` applies it for
+$s=0.35$:
 
-```python
-Lu = RieszFractionalLaplacian(u, 0.3)
+```{literalinclude} ../../../demos/fractional_space/riesz_zero_exterior.py
+:language: python
+:start-after: "[docs-begin operator]"
+:end-before: "[docs-end operator]"
+:dedent: 4
 ```
 
-This uses `target_quadrature_degree=6`, the boundary-adapted rule, and the matrix-free
-backend. The function is extended by zero outside the polygonal or polyhedral
-domain.
+`RieszFractionalLaplacian(u, 0.35)` alone selects the zero extension,
+`target_quadrature_degree=6`, and the `matfree` backend.
 
-For $s\geq1/2$, pass complete homogeneous `bcs`. Supported spaces and meshes
-are listed in {doc}`../api`.
+The operator has these requirements:
 
-A three-dimensional problem uses the same interface:
+- The function space is scalar CG1 or CG2.
+- The mesh has affine triangles in 2D or affine tetrahedra in 3D.
+- For $s\geq1/2$, pass homogeneous Dirichlet `bcs` on the whole boundary. For
+  $s<1/2$, no `bcs` are needed.
+- The mesh is not periodic.
+- The cells do not overlap.
 
-```python
-mesh = fd.UnitCubeMesh(2, 2, 2)
-V = fd.FunctionSpace(mesh, "CG", 1)
-x, y, z = fd.SpatialCoordinate(mesh)
-u = fd.Function(V).interpolate(x * (1 - x) * y * (1 - y) * z * (1 - z))
-bc = fd.DirichletBC(V, 0.0, "on_boundary")
-Lu = RieszFractionalLaplacian(u, 0.7, bcs=bc, assembly="dense")
+{doc}`../theory/riesz-laplacian` gives the reasons and the backend table.
+
+`demos/fractional_space/riesz_fractional_diffusion.py` uses the operator in a
+time-fractional residual:
+
+```{literalinclude} ../../../demos/fractional_space/riesz_fractional_diffusion.py
+:language: python
+:start-after: "[docs-begin operator]"
+:end-before: "[docs-end operator]"
+:dedent: 4
 ```
 
-The 3D kernels are verified but slow: the tetrahedron boundary reduction and
-its Appell $F_1$ edge primitives are pure Python and numpy. On one core at the
-default target degree, the 48-cell mesh above takes about 4 minutes to
-assemble densely and about 1 minute per matrix-free apply; the 162 cells of
-`UnitCubeMesh(3, 3, 3)` take about 7 minutes per matrix-free apply and
-roughly half an hour to assemble. Once assembled, a `dense` or `hmatrix`
-operator applies in milliseconds, so assemble once and reuse the operator
-across time steps. The H-matrix backend compresses interactions between
-well-separated supports and is the right storage for larger meshes, but it
-does not reduce the per-pair kernel cost that dominates today. A compiled
-kernel is the planned route to 3D problems of practical size; until then
-treat 3D as a verification and small-problem capability. Refine
-`compression_tolerance` separately from `target_quadrature_degree`.
+A three-dimensional problem uses the same interface.
+`benchmarks/riesz_3d_runtime.py` applies
+`RieszFractionalLaplacian(u, 0.7, bcs=bc, assembly=backend)` to a CG1 field
+on the 48 tetrahedra of `UnitCubeMesh(2, 2, 2)`.
+
+The 3D kernels are pure Python and NumPy. On one core of an Apple M3 Pro,
+that script measured the following times at the default target degree:
+
+| Step | Time |
+| --- | --- |
+| `dense` assembly | 204 seconds |
+| One application of the assembled `dense` operator | 3 milliseconds |
+| One `matfree` application | 50 seconds |
+
+In 3D, follow these rules:
+
+- Assemble once with `dense` or `hmatrix` and reuse the operator across
+  timesteps.
+- Use 3D for verification and small problems. The `hmatrix` backend
+  compresses the interaction of well-separated cells. It does not reduce the
+  cost of one kernel evaluation.
+- Refine `compression_tolerance` separately from `target_quadrature_degree`.
 
 The {ref}`Koch snowflake <fractional-snowflake-gallery>` and
 {ref}`maze <fractional-maze-gallery>` gallery experiments compare this
-zero-exterior realization with the classical and spectral operators.
-
-Backend trade-offs are tabulated in {doc}`../theory/riesz-laplacian`.
+operator with the classical and spectral operators.
 
 ## Periodic Fourier
 
-Use a fully periodic uniform interval, quadrilateral rectangle, or hexahedral
-box:
+`demos/fractional_space/periodic_fourier.py` applies the operator to a
+Fourier mode on a periodic rectangle:
 
-```python
-mesh = fd.PeriodicRectangleMesh(
-    32,
-    24,
-    2 * fd.pi,
-    2 * fd.pi,
-    quadrilateral=True,
-    reorder=False,
-)
-V = fd.FunctionSpace(mesh, "Q", 1)
-u = fd.Function(V)
-Lu = PeriodicFractionalLaplacian(u, 0.4)
+```{literalinclude} ../../../demos/fractional_space/periodic_fourier.py
+:language: python
+:start-after: "[docs-begin operator]"
+:end-before: "[docs-end operator]"
+:dedent: 4
 ```
 
-The three-dimensional construction uses the same operator:
+The operator has these requirements:
+
+- The mesh is a uniform `PeriodicIntervalMesh`,
+  `PeriodicRectangleMesh(..., quadrilateral=True)`, or
+  `PeriodicBoxMesh(..., hexahedral=True)`.
+- Every direction is periodic and has at least three cells.
+- The function space is scalar and has degree one.
+- The operator takes no `bcs` and has no quadrature controls.
+
+Construction raises an error for a mesh that is nonuniform, periodic in only
+some directions, triangular, tetrahedral, or deformed.
+
+For a three-dimensional cell, replace the mesh, space and field in
+`periodic_fourier.py` by:
 
 ```python
 mesh = fd.PeriodicBoxMesh(
     24,
     20,
     16,
-    2 * fd.pi,
-    2 * fd.pi,
-    2 * fd.pi,
+    2.0 * pi,
+    2.0 * pi,
+    2.0 * pi,
     hexahedral=True,
-    reorder=False,
 )
-V = fd.FunctionSpace(mesh, "Q", 1)
-Lu = PeriodicFractionalLaplacian(fd.Function(V), 0.62)
+space = fd.FunctionSpace(mesh, "Q", 1)
+x, y, z = fd.SpatialCoordinate(mesh)
+u = fd.Function(space, name="periodic_mode").interpolate(
+    fd.sin(2.0 * x) * fd.cos(3.0 * y)
+)
 ```
 
-There are no boundary conditions or quadrature controls. Construction checks
-that the field has exactly one scalar degree of freedom at each periodic grid
-point and rejects a mesh that is nonuniform, only periodic in one direction,
-triangular, deformed, or higher order.
-
-The {ref}`periodic gyroid gallery experiment <periodic-gyroid-gallery>` shows
-the three-dimensional operator acting on a multiscale periodic field. See
-{doc}`../theory/periodic-laplacian` for the exact scope.
+The {ref}`periodic gyroid gallery experiment <periodic-gyroid-gallery>`
+applies the three-dimensional operator to a multiscale periodic field.
+{doc}`../theory/periodic-laplacian` gives the definition and the reason for
+the three-cell rule.

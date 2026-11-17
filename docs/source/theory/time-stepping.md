@@ -1,25 +1,30 @@
 (time-stepping)=
 # How the memory is advanced
 
-The representation chooses the memory *modes*. The formulation chooses how
-they are *advanced* alongside the physical solve. `FullHistory` is an
-alternative to both: it keeps the history itself.
+A diffusive representation fixes the memory modes. The formulation decides
+how the stepper advances them alongside the physical solve. Pass it to
+`TimeMemoryStepper` as `formulation`. There are two formulations for
+positive-rate representations: `Recurrence`, the default, and `AuxiliaryODE`.
 
 ```{figure} ../_static/visuals/memory-formulations.svg
 :alt: Full history, eliminated recurrence, and auxiliary ODE memory formulations
 :class: doc-figure
 
-The same fractional derivative can store its full past, eliminate a fixed set
-of memory modes outside the field solve, or expose those modes in one mixed
-system.
+Three treatments of the same fractional derivative. Full history stores the
+whole past. The eliminated recurrence updates a fixed set of memory modes
+outside the field solve. The auxiliary ODE solves for those memory modes in
+one mixed system.
 ```
+
+Every formulation and every direct method requires a continuous Lagrange
+space.
 
 ## Eliminated recurrence (default)
 
-`Recurrence()` advances each mode outside the Firedrake solve. Its default
+`Recurrence()` advances each memory mode outside the Firedrake solve. It
+accepts one or more markers on a scalar or vector field. Its default
 interpolant is the quadratic through the current step and the preceding
-accepted value. For equal steps, the exact variation-of-constants
-update is
+accepted value. For equal steps, the exact variation-of-constants update is
 
 $$
 \phi_j^{n+1}
@@ -31,98 +36,64 @@ $$
 where
 
 $$
-A(z)=\tfrac12\phi_1(z)+\psi(z),\qquad
-Q(z)=\tfrac12\phi_1(z)-\psi(z),\qquad
-\psi(z)=\frac{1-\phi_1(z)}{z}.
+A(z)=\tfrac12\varphi_1(z)+\psi(z),\qquad
+Q(z)=\tfrac12\varphi_1(z)-\psi(z),\qquad
+\psi(z)=\frac{1-\varphi_1(z)}{z},\qquad
+\varphi_1(z)=\frac{1-e^{-z}}{z}.
 $$
 
-The first step uses the linear update because no preceding increment exists,
-which does not change the asymptotic orders. Unequal accepted steps use the
-corresponding variable-step quadratic coefficients.
+The first step uses the linear update because no preceding increment exists.
+Unequal accepted steps use the corresponding variable-step quadratic
+coefficients. The quadratic interpolant stores one more physical field than
+the linear interpolant, for the whole stepper and not for each memory mode.
 
-Set `Recurrence(interpolant="linear")` to use the original piecewise-linear
+Set `Recurrence(interpolant="linear")` to use the piecewise-linear
 assumption,
 
 $$
 \phi_j^{n+1}
 =e^{-\lambda_jh}\phi_j^n
-+\phi_1(\lambda_jh)(u^{n+1}-u^n).
++\varphi_1(\lambda_jh)(u^{n+1}-u^n).
 $$
 
-On smooth solutions the observed orders through the stepper are $2-\alpha$ for
-linear and $3-\alpha$ for quadratic. On the singular solutions time-fractional
-problems usually produce, both are approximately first order and the error is
-dominated by the first step. Grading the time levels helps a singular solution
-far more than the interpolant does; {doc}`../examples/refining` gives the
-sequence.
+(recurrence-convergence-orders)=
+### Convergence orders
 
-The Caputo-Wismer application keeps its own linear modal update and
-centres the resulting attenuation term on its Newmark or trapezoidal wave
-update.
+On smooth solutions, the observed convergence order through the stepper is
+$2-\alpha$ for the linear interpolant and $3-\alpha$ for the quadratic
+interpolant. On a solution with a $t^\alpha$ initial singularity, both are
+approximately first order on uniform steps, and the first step dominates the
+error. Grade the time levels for such a solution; {doc}`../examples/refining`
+gives the sequence.
 
 ## Auxiliary ODE
 
-`AuxiliaryODE` puts every mode into one mixed problem on $V^{m+1}$,
+`AuxiliaryODE` puts every memory mode into one mixed problem on $V^{m+1}$,
 
 $$
 \dot\phi_j+\lambda_j\phi_j=\dot u,\qquad
 D^\alpha_Cu\approx\sum_jw_j\phi_j ,
 $$
 
-discretized with backward Euler or trapezoidal stepping. This makes the memory
-variables visible to PETSc. Field-split metadata is exposed through
-`stepper.appctx["yonderdrake"]`. See {doc}`../examples/solvers-and-mpi`. This
-formulation enlarges every solve. Both use $O(m)$ storage.
+discretized with backward Euler (`scheme="backward_euler"`, the default) or
+the trapezoidal rule (`scheme="trapezoidal"`). PETSc then sees the memory
+modes as fields. `stepper.appctx["yonderdrake"]` gives the field indices for
+a field split ({doc}`../examples/solvers-and-mpi`).
 
-Backward Euler is first order and trapezoidal approximately second order on
-smooth solutions. Both fall to first order on a $t^\alpha$ initial singularity,
-where trapezoidal offers no general advantage. Both cost substantially more
-per step than the eliminated recurrence. Use `AuxiliaryODE` when PETSc needs
-access to the memory fields, not for accuracy.
+Use `AuxiliaryODE` when PETSc needs access to the memory fields, not for
+accuracy:
 
-## Sine diffusive oscillator
+- It requires exactly one marker on a scalar field.
+- Every solve has $m+1$ fields, where the eliminated recurrence solves for
+  one. Both formulations store $O(m)$ fields.
+- Backward Euler is first-order accurate. The trapezoidal rule is
+  approximately second-order accurate on smooth solutions.
+- Both schemes fall to first order on a $t^\alpha$ initial singularity.
 
-`Oscillator()` is the formulation for `SineDiffusive`. Every mode
-has a position and velocity. Under the same piecewise-linear solution
-assumption, Yonderdrake applies the exact rotation
+(sine-diffusive-oscillator)=
+`Oscillator` is the formulation of the `SineDiffusive` representation only.
+See {ref}`its description <sine-diffusive-oscillators>`.
 
-$$
-\begin{bmatrix}\omega^{n+1}\\\dot\omega^{n+1}\end{bmatrix}
-=
-\begin{bmatrix}
-\cos(zh)&\sin(zh)/z\\
--z\sin(zh)&\cos(zh)
-\end{bmatrix}
-\begin{bmatrix}\omega^n\\\dot\omega^n\end{bmatrix}
-+\text{linear Duhamel forcing}.
-$$
-
-This formulation uses two fields per mode and supports variable steps. The
-rotation is undamped, so old mode error persists. It is available only with
-the comparison-only sine diffusive representation.
-
-## Full history
-
-`FullHistory()` integrates the piecewise-linear solution
-history against the Caputo kernel directly. This is the variable-step L1
-method:
-
-$$
-D_C^\alpha u(t_n)\approx
-\frac1{\Gamma(2-\alpha)}
-\sum_{k=0}^{n-1}
-\frac{u_{k+1}-u_k}{t_{k+1}-t_k}
-\left[
-(t_n-t_k)^{1-\alpha}-(t_n-t_{k+1})^{1-\alpha}
-\right].
-$$
-
-It has no quadrature spectrum to tune, so it is the reference method when a
-single error source is wanted. The cost is that work and storage grow
-with the number of accepted steps: one stored increment per step. See
-[Lin and Xu (2007)](https://doi.org/10.1016/j.jcp.2007.02.001) for the
-classical L1 construction. Yonderdrake evaluates the same history integral on
-variable steps.
-
-Riemann-Liouville markers add their exact initial-trace term to whichever of
-these paths is in use.
+(full-history)=
+`FullHistory` and the other direct methods take no formulation
+({ref}`direct-time-methods`).
