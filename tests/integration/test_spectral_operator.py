@@ -493,6 +493,28 @@ def test_spectral_operator_data_has_identity_semantics() -> None:
 
 
 @pytest.mark.verification
+@pytest.mark.parametrize("dirichlet", [False, True])
+def test_spectral_diagnostics_have_the_same_keys_before_and_after_application(
+    dirichlet: bool,
+) -> None:
+    mesh = fd.UnitIntervalMesh(2)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    operator = SpectralFractionalLaplacian(
+        fd.Function(space).assign(1.0),
+        0.5,
+        bcs=fd.DirichletBC(space, 0.0, "on_boundary") if dirichlet else None,
+        sinc_truncation_target=0.1,
+    )
+    before = operator.diagnostics()
+    assert before["minimum_neumann_shift"] == (None if dirichlet else 1.0e-12)
+    fd.assemble(operator)
+    after = operator.diagnostics()
+    assert set(before) == set(after)
+    assert after["minimum_neumann_shift"] == before["minimum_neumann_shift"]
+    assert after["applications"] == 1
+
+
+@pytest.mark.verification
 def test_spectral_cache_invalidation_and_order_immutability() -> None:
     mesh = fd.UnitIntervalMesh(2)
     space = fd.FunctionSpace(mesh, "CG", 1)

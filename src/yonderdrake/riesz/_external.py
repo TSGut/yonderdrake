@@ -57,6 +57,11 @@ class RieszApplyManager:
         self._fd = fd
         self.space = space
         self.bcs = bcs
+        self._hmatrix_settings = {
+            "compression_tolerance": compression_tolerance,
+            "admissibility": admissibility,
+            "leaf_size": leaf_size,
+        }
         mesh = space.mesh()
         dimension = int(mesh.geometric_dimension)
         self._comm = mesh.comm
@@ -401,6 +406,10 @@ class RieszApplyManager:
 
     def diagnostics(self) -> dict[str, Any]:
         result = dict(self.backend.diagnostics())
+        # Every backend reports every constructor argument, as the operator
+        # does before the first application.
+        for name, value in self._hmatrix_settings.items():
+            result.setdefault(name, value)
         result["riesz_mass_solves"] = self.riesz_solve_count
         result["mass_solver_parameters"] = dict(self.mass_solver_parameters)
         return result
@@ -443,8 +452,7 @@ class RieszExternalOperator(LinearExternalOperator):
     def diagnostics(self) -> dict[str, Any]:
         """Return the settings and the counters of the backend.
 
-        The set of keys depends on the backend and on whether the operator has
-        been applied.
+        The first application adds keys. It removes none.
 
         Returns
         -------
@@ -458,19 +466,17 @@ class RieszExternalOperator(LinearExternalOperator):
         ``compression_tolerance``, ``admissibility`` and ``leaf_size`` hold the
         values of the constructor arguments of the same names.
 
-        Before the first application, every backend returns those eight keys and
-        these three:
+        Every backend returns those eight keys and these three:
 
         ``mass_solver_parameters``
             A copy of the PETSc options for the mass solve.
-        ``applications``, ``riesz_mass_solves``
-            Zero.
+        ``applications``
+            The number of applications of the operator.
+        ``riesz_mass_solves``
+            The number of mass solves.
 
-        After the first application, every backend returns the first five of the
-        eight keys and these:
+        After the first application, every backend adds:
 
-        ``mass_solver_parameters``
-            A copy of the PETSc options for the mass solve.
         ``source_endpoint_evaluations``
             The number of source evaluations by an analytic formula.
         ``source_gauss_evaluations``
@@ -479,12 +485,8 @@ class RieszExternalOperator(LinearExternalOperator):
             The number of points of the target rule on one cell.
         ``stored_entries``
             The number of stored matrix entries. It is zero for ``'matfree'``.
-        ``applications``
-            The number of applications of the operator.
         ``transpose_applications``
             The number of applications of the transpose.
-        ``riesz_mass_solves``
-            The number of mass solves.
 
         ``'dense'`` adds:
 
@@ -499,8 +501,7 @@ class RieszExternalOperator(LinearExternalOperator):
         ``apply_seconds``
             The total time of the applications.
 
-        ``'hmatrix'`` adds ``compression_tolerance``, ``admissibility``,
-        ``leaf_size`` and these:
+        ``'hmatrix'`` adds:
 
         ``admissible_blocks``
             The number of compressed far blocks.

@@ -361,7 +361,7 @@ def test_caputo_wismer_accepts_distinct_sum_of_exponential_mode_counts() -> None
             min_step=0.1,
         ),
     )
-    mode_counts = tuple(len(decay) for decay, _, _ in model._recurrence)
+    mode_counts = tuple(len(item.decay) for item in model._recurrence)
     assert mode_counts[0] != mode_counts[1]
 
 
@@ -440,6 +440,62 @@ def test_pml_model_and_adjoint_are_exact(dimension: int) -> None:
     )
     rng = np.random.default_rng(781 + dimension)
     values = rng.standard_normal((3, sensors.num_sensors))
+    observed = float(np.sum(model.propagate(initial).sensor_data * values))
+    expected = float(fd.assemble(initial * model.adjoint(values) * fd.dx))
+    assert observed == pytest.approx(expected, rel=3.0e-10, abs=3.0e-10)
+
+
+@pytest.mark.parametrize("update", ["newmark", "central-difference", "pml"])
+@pytest.mark.parametrize("representation", ["BirkSong", "SumOfExponentials"])
+def test_model_adjoint_is_exact_with_strong_attenuation(
+    update: str,
+    representation: str,
+) -> None:
+    # Nine steps exercise every delayed term of the attenuation: the memory
+    # reads the previous increment and three time levels of the derivative.
+    mesh = fd.UnitSquareMesh(4, 4)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    x, y = fd.SpatialCoordinate(mesh)
+    left = fd.conditional(x <= 0.5, 1.0, 0.0)
+    initial = fd.Function(space).interpolate(
+        fd.sin(fd.pi * x) * fd.sin(2.0 * fd.pi * y)
+    )
+    sensors = SensorArray.ring(space, 4, 0.3, width=0.16, center=(0.5, 0.5))
+    options = {
+        "newmark": {"stiffness_theta": 0.25},
+        "central-difference": {},
+        "pml": {
+            "pml": CaputoWismerPML.box(
+                mesh,
+                ((0.2, 0.8),) * 2,
+                reference_speed=1.0,
+                reflection=1.0e-3,
+            )
+        },
+    }[update]
+    model = CaputoWismerModel(
+        space,
+        materials=(
+            _material(indicator=left, damping=1.0, alpha=0.3),
+            _material(
+                indicator=1.0 - left,
+                density=1.3,
+                wave_speed=1.15,
+                damping=0.6,
+                alpha=0.8,
+            ),
+        ),
+        dt=0.02,
+        num_steps=9,
+        representation=(
+            BirkSong(4)
+            if representation == "BirkSong"
+            else SumOfExponentials(target_error=1.0e-3, t_final=0.2, min_step=0.02)
+        ),
+        sensors=sensors,
+        **options,
+    )
+    values = np.random.default_rng(5).standard_normal((10, sensors.num_sensors))
     observed = float(np.sum(model.propagate(initial).sensor_data * values))
     expected = float(fd.assemble(initial * model.adjoint(values) * fd.dx))
     assert observed == pytest.approx(expected, rel=3.0e-10, abs=3.0e-10)
@@ -977,6 +1033,210 @@ def test_caputo_wismer_stepper_keeps_the_explicit_step_limit(
         _advance_stepper(stepper, 1)
         norms.append(fd.norm(field))
     assert max(norms) < initial_norm
+
+
+@pytest.mark.parametrize(
+    "alpha,damping,update,bound",
+    [
+        pytest.param(0.8, 1.0, "newmark", 1.0e-4, id="newmark-alpha-0.8"),
+        pytest.param(0.5, 1.0, "newmark", 3.0e-4, id="newmark-alpha-0.5"),
+        pytest.param(0.5, 0.05, "central-difference", 1.5e-4, id="central-difference"),
+        pytest.param(0.3, 1.0, "pml", 6.0e-4, id="trapezoidal-pml"),
+        pytest.param(0.8, 1.0, "sum-of-exponentials", 1.0e-4, id="sum-of-exponentials"),
+    ],
+)
+def test_caputo_wismer_model_matches_the_exact_fractional_oscillator(
+    alpha: float,
+    damping: float,
+    update: str,
+    bound: float,
+) -> None:
+    # The memory of the model integrates the quadratic interpolant of the
+    # pressure, so the damped update is second order. A linear interpolant
+    # gives the order 2 - alpha and fails the bounds. The maximum over ten
+    # times avoids the sign changes of the error at one time.
+    space, mass, eigenvalue, mode = _discrete_eigenmode()
+    sample_times = [0.1 * sample for sample in range(1, 11)]
+    exact = np.array(
+        [
+            _fractional_oscillator(eigenvalue, damping, alpha, time)
+            for time in sample_times
+        ]
+    )
+    zero = fd.Function(space)
+
+    errors = []
+    for steps in (20, 40, 80):
+        options = {
+            "newmark": {"num_modes": 64, "stiffness_theta": 0.25},
+            "central-difference": {"num_modes": 64},
+            "pml": {
+                "num_modes": 64,
+                "pml": CaputoWismerPML(damping=(zero, zero), outer_boundary=False),
+            },
+            "sum-of-exponentials": {
+                "representation": SumOfExponentials(
+                    target_error=1.0e-8,
+                    t_final=1.0,
+                    min_step=1.0 / steps,
+                ),
+                "stiffness_theta": 0.25,
+            },
+        }[update]
+        initial = fd.Function(space)
+        initial.dat.data[:] = mode
+        history = (
+            CaputoWismerModel(
+                space,
+                materials=(_material(damping=damping, alpha=alpha),),
+                dt=1.0 / steps,
+                num_steps=steps,
+                **options,
+            )
+            .propagate(initial, record_history=True)
+            .field_history
+        )
+        amplitudes = np.array(
+            [
+                mode @ mass @ history[sample * steps // 10].dat.data_ro
+                for sample in range(1, 11)
+            ]
+        )
+        errors.append(np.max(np.abs(amplitudes - exact)))
+    rates = np.log2(np.array(errors[:-1]) / np.array(errors[1:]))
+    assert np.all(rates > 1.7)
+    assert errors[2] < bound
+
+
+def test_caputo_wismer_model_agrees_with_the_stepper() -> None:
+    # Both classes average the fractional derivative with the weights 1/4,
+    # 1/2, 1/4 and integrate the quadratic interpolant of the pressure. The
+    # stepper starts its memory with one linear step, so the two results
+    # differ by less than the time error and the difference falls faster
+    # than second order.
+    space, initial, _ = _standing_wave_problem(8)
+    materials = _two_order_materials(space.mesh())
+    boundaries = (CaputoWismerImpedanceBoundary(coefficient=1.0),)
+    final_time = 1.0
+
+    differences = []
+    for steps in (40, 80):
+        pressure = (
+            CaputoWismerModel(
+                space,
+                materials=materials,
+                dt=final_time / steps,
+                num_steps=steps,
+                num_modes=8,
+                boundaries=boundaries,
+                stiffness_theta=0.25,
+            )
+            .propagate(initial)
+            .final_pressure
+        )
+        field = fd.Function(space).assign(initial)
+        stepper = CaputoWismerStepper(
+            field,
+            fd.Constant(0.0),
+            fd.Constant(final_time / steps),
+            materials=materials,
+            num_modes=8,
+            boundaries=boundaries,
+            solver_parameters={"ksp_type": "preonly", "pc_type": "lu"},
+        )
+        _advance_stepper(stepper, steps)
+        differences.append(fd.norm(field - pressure) / fd.norm(pressure))
+    assert differences[0] < 5.0e-5
+    assert differences[1] < 1.0e-5
+    assert np.log2(differences[0] / differences[1]) > 2.1
+
+
+@pytest.mark.parametrize("dt", [0.2, 2.0, 20.0])
+def test_caputo_wismer_model_energy_stays_bounded_at_large_steps(dt: float) -> None:
+    # The model twin of the stepper test above: random data, and a largest
+    # step about 1000 times the limit of the explicit update. The reference
+    # is the energy of the first step.
+    mesh = fd.UnitSquareMesh(8, 8)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    materials = _two_order_materials(mesh)
+    initial = fd.Function(space)
+    initial.dat.data[:] = np.random.default_rng(3).standard_normal(
+        initial.dat.data_ro.shape
+    )
+    history = (
+        CaputoWismerModel(
+            space,
+            materials=materials,
+            dt=dt,
+            num_steps=200,
+            num_modes=8,
+            stiffness_theta=0.25,
+        )
+        .propagate(initial, record_history=True)
+        .field_history
+    )
+    inverse_modulus = sum(
+        material.indicator / (material.density * material.wave_speed**2)
+        for material in materials
+    )
+    inverse_density = sum(
+        material.indicator / material.density for material in materials
+    )
+
+    def energy(older, newer) -> float:
+        velocity = (newer - older) / dt
+        average = 0.5 * (newer + older)
+        return fd.assemble(
+            0.5 * inverse_modulus * velocity**2 * fd.dx
+            + 0.5
+            * inverse_density
+            * fd.inner(fd.grad(average), fd.grad(average))
+            * fd.dx
+        )
+
+    energies = [
+        energy(older, newer)
+        for older, newer in zip(history[:-1], history[1:], strict=True)
+    ]
+    assert max(energies[1:]) < energies[0]
+    assert energies[-1] > 0.0
+
+
+@pytest.mark.parametrize(
+    "alpha,damping",
+    [(0.5, 0.05), (0.9, 1.0)],
+)
+def test_caputo_wismer_model_keeps_the_explicit_step_limit(
+    alpha: float,
+    damping: float,
+) -> None:
+    # The model twin of the stepper test above. An average of the fractional
+    # term over the levels n + 1 and n - 1 alone lowers the limit to
+    # sqrt(2) / omega_max and fails here.
+    mesh = fd.UnitSquareMesh(4, 4)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    trial, test = fd.TrialFunction(space), fd.TestFunction(space)
+    mass = fd.assemble(fd.inner(trial, test) * fd.dx).petscmat[:, :]
+    stiffness = fd.assemble(fd.inner(fd.grad(trial), fd.grad(test)) * fd.dx).petscmat[
+        :, :
+    ]
+    largest_frequency = np.sqrt(eigh(stiffness, mass, eigvals_only=True)[-1])
+    initial = fd.Function(space)
+    initial.dat.data[:] = np.random.default_rng(3).standard_normal(
+        initial.dat.data_ro.shape
+    )
+    history = (
+        CaputoWismerModel(
+            space,
+            materials=(_material(damping=damping, alpha=alpha),),
+            dt=1.9 / largest_frequency,
+            num_steps=400,
+            num_modes=8,
+        )
+        .propagate(initial, record_history=True)
+        .field_history
+    )
+    assert max(fd.norm(field) for field in history[1:]) < fd.norm(initial)
 
 
 @pytest.mark.parametrize(

@@ -167,11 +167,11 @@ def main() -> None:
     parser.add_argument(
         "--inverse-iterations",
         type=int,
-        default=100,
-        help="optimizer iteration cap (default: 100)",
+        default=300,
+        help="optimizer iteration cap (default: 300)",
     )
     parser.add_argument("--inverse-tolerance", type=float, default=1.0e-5)
-    parser.add_argument("--regularization", type=float, default=1.0e-7)
+    parser.add_argument("--regularization", type=float, default=1.0e-2)
     parser.add_argument("--attenuation-filter-length", type=float)
     parser.add_argument("--attenuation-filter-order", type=int, default=2)
     parser.add_argument(

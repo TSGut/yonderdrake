@@ -70,11 +70,9 @@ The model has these controls:
 - `stiffness_theta` is the Newmark parameter $\beta$ of a model without PML,
   with $\gamma=1/2$. The default $\beta=0$ is the explicit central
   difference. The step limit applies to the product of `dt` and $\omega$, the
-  largest angular frequency of the discrete wave operator. Without
-  attenuation, the product must stay below $2/\sqrt{1-4\beta}$, and
-  $\beta\ge1/4$ has no limit. With attenuation, it must stay below
-  $1/\sqrt{1/2-\beta}$, which is 1.41 for $\beta=0$ and 2 for $\beta=1/4$,
-  and $\beta\ge1/2$ has no limit.
+  largest angular frequency of the discrete wave operator. The product must
+  stay below $2/\sqrt{1-4\beta}$, and $\beta\ge1/4$ has no limit. Attenuation
+  does not change the limit.
 - `attenuation` is `"dissipative"` by default. `"none"` removes the fractional
   term. `"reversed"` changes its sign and requires
   `attenuation_filter_length`
@@ -85,23 +83,36 @@ The model has these controls:
 
 Every $\beta$ gives a second-order update without numerical dissipation. Any
 observed decay therefore comes from the fractional attenuation, the impedance
-boundaries, or the PML. The model centres the fractional term in time as well:
-it averages the memory sum over two time levels.
+boundaries, or the PML.
+
+The model centres the fractional term in time as well. Without PML, it uses
+the weights $1/4$, $1/2$ and $1/4$ on three time levels. With PML, it averages
+the term over two time levels. The memory integrates the quadratic interpolant
+of the pressure. The update with attenuation is therefore second order in time
+as well.
 
 `CaputoWismerStepper` advances the same equation one step at a time in a
-user-written loop. It defaults to $\beta=1/4$. It centres the fractional term
-with the weights $1/4$, $1/2$ and $1/4$ on three time levels. Its update with
-damping is therefore second order in time as well. With these weights,
-attenuation does not change the step limit: the stepper has no limit for
-$\beta\ge1/4$.
+user-written loop. It defaults to $\beta=1/4$. With the default
+representation, it uses the weights and the memory of the model without PML.
+It therefore has the same convergence order and the same step limit. The two
+classes start the memory differently in the first step. Their results
+therefore differ by less than the time error, but not by round-off only.
 
-`tests/integration/test_caputo_wismer_firedrake.py` measures that convergence
-order on one eigenmode with $\alpha=0.3$ and a damping of 0.05. The error at
-time 1 is $3.47\times10^{-4}$ with 40 steps and $8.66\times10^{-5}$ with 80
-steps. The class reference lists the conditions that lower the convergence
-order. The update needs each load at the start of the step. Assign that
-value to a load field before each `advance()`. A load that is an expression of
-`t` needs no assignment.
+`tests/integration/test_caputo_wismer_firedrake.py` measures the convergence
+order of both classes on one eigenmode:
+
+| Class | $\alpha$ | Damping | Error, 40 steps | Error, 80 steps |
+| --- | --- | --- | --- | --- |
+| `CaputoWismerStepper` | 0.3 | 0.05 | $3.47\times10^{-4}$ | $8.66\times10^{-5}$ |
+| `CaputoWismerModel` | 0.8 | 1.0 | $2.12\times10^{-4}$ | $5.89\times10^{-5}$ |
+
+The stepper error is at time 1. The model error is the largest over ten
+times up to time 1. The class reference of the stepper lists the conditions
+that lower the convergence order.
+
+The stepper needs each load at the start of the step. Assign that value to a
+load field before each `advance()`. A load that is an expression of `t` needs
+no assignment.
 
 ## Sensors
 

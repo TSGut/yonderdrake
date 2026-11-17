@@ -7,7 +7,10 @@ from typing import Any
 from firedrake import Cofunction, assemble_method
 
 from yonderdrake._external import LinearExternalOperator
-from yonderdrake.spectral.shifted_solves import ShiftedSolveManager
+from yonderdrake.spectral.shifted_solves import (
+    MINIMUM_NEUMANN_SHIFT,
+    ShiftedSolveManager,
+)
 
 
 class SpectralExternalOperator(LinearExternalOperator):
@@ -72,9 +75,8 @@ class SpectralExternalOperator(LinearExternalOperator):
         ``mass_solver_parameters``
             A copy of the PETSc options for the mass solve.
         ``minimum_neumann_shift``
-            Present after the first application only. Without ``bcs``, the
-            operator skips the solve of a node whose shift is below this value.
-            With ``bcs``, the value is ``None``.
+            Without ``bcs``, the operator skips the solve of a node whose shift
+            is below this value. With ``bcs``, the value is ``None``.
 
         The counters are zero before the first application.
         """
@@ -97,6 +99,9 @@ class SpectralExternalOperator(LinearExternalOperator):
                 "cache_reuses": 0,
                 "mass_solver_parameters": dict(
                     self.operator_data["mass_solver_parameters"]
+                ),
+                "minimum_neumann_shift": (
+                    None if self.operator_data["bcs"] else MINIMUM_NEUMANN_SHIFT
                 ),
             }
         return manager.diagnostics()

@@ -414,6 +414,30 @@ def test_riesz_operator_data_has_identity_semantics() -> None:
 
 
 @pytest.mark.verification
+@pytest.mark.parametrize("assembly", ["dense", "matfree", "hmatrix"])
+def test_riesz_diagnostics_keep_every_setting_after_the_first_application(
+    assembly: str,
+) -> None:
+    mesh = fd.UnitSquareMesh(2, 2)
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    operator = RieszFractionalLaplacian(
+        fd.Function(space).assign(1.0),
+        0.3,
+        assembly=assembly,
+        target_quadrature_degree=2,
+        compression_tolerance=1.0e-5,
+        leaf_size=3,
+    )
+    before = operator.diagnostics()
+    fd.assemble(operator)
+    after = operator.diagnostics()
+    assert set(before) < set(after)
+    counters = {"applications", "riesz_mass_solves"}
+    assert all(after[name] == before[name] for name in set(before) - counters)
+    assert all(before[name] == 0 and after[name] == 1 for name in counters)
+
+
+@pytest.mark.verification
 def test_riesz_cache_invalidation_and_order_immutability() -> None:
     mesh = fd.UnitSquareMesh(1, 1)
     space = fd.FunctionSpace(mesh, "CG", 1)

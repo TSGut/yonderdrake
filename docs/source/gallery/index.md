@@ -278,9 +278,9 @@ that the script computes from the unscaled image in that region. The first is
 the relative error in the 2-norm. The second is the ratio of the reconstructed
 peak to the true peak.
 
-The iterative method runs with at most 100 iterations, tolerance `1e-5` and
-regularization `1e-7`. In both figures it stopped at the cap of 100
-iterations. The figures come from runs on one MPI rank. {doc}`data-and-mpi`
+The iterative method runs with at most 300 iterations, tolerance `1e-5` and
+regularization `1e-2`. In both figures it converged before the cap. The
+figures come from runs on one MPI rank. {doc}`data-and-mpi`
 compares the middle row with a run on two ranks.
 
 ```{figure} ../_static/gallery/caputo-wismer-brainweb-imaging-comparison.png

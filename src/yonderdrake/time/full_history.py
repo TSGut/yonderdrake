@@ -238,8 +238,6 @@ class FullHistoryStepper(StepperLifecycle):
         A direct method has no formulation.
     alphas : tuple of float
         The order of each marker.
-    alpha : float or tuple of float
-        The order of the marker. With several markers, the value of ``alphas``.
     """
 
     def __init__(
@@ -306,7 +304,6 @@ class FullHistoryStepper(StepperLifecycle):
             for marker in markers
         )
         self.alphas = self._read_alphas()
-        self.alpha = self.alphas[0] if len(self.alphas) == 1 else self.alphas
         self._space = u.function_space()
 
         if u0 is not None:

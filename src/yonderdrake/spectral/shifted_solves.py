@@ -7,6 +7,10 @@ from typing import Any
 
 import numpy as np
 
+# Without bcs, the operator skips the solve of a node whose shift is below
+# this value.
+MINIMUM_NEUMANN_SHIFT = 1.0e-12
+
 
 class ShiftedSolveManager:
     """Apply a sinc approximation with cached or streamed shifted solves."""
@@ -35,7 +39,7 @@ class ShiftedSolveManager:
         self._stiffness_form = fd.inner(fd.grad(trial), fd.grad(test)) * fd.dx
         self._mass_matrix = fd.assemble(self._mass_form, bcs=bcs)
         self._natural_neumann = not bcs
-        self._minimum_neumann_shift = 1.0e-12
+        self._minimum_neumann_shift = MINIMUM_NEUMANN_SHIFT
         self._volume = float(fd.assemble(fd.Constant(1.0) * fd.dx(domain=space.mesh())))
         # Reused action buffers.
         self._source = fd.Function(space, name="spectral_source")

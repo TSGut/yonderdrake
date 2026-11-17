@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import isfinite
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import numpy as np
 
@@ -19,7 +19,7 @@ from yonderdrake.applications.caputo_wismer.sources import (
     CaputoWismerImpedanceBoundary,
     CaputoWismerSource,
 )
-from yonderdrake.time.coefficients import recurrence_coefficients
+from yonderdrake.time.coefficients import quadratic_recurrence_coefficients
 from yonderdrake.time.representations import BirkSong, _validate_alpha
 from yonderdrake.time.stepper import _DIFFUSIVE_DISPATCH, _TIME_STEPPER_DISPATCH
 
@@ -119,6 +119,27 @@ class CaputoWismerPropagation:
     final_pressure: Any
     sensor_data: np.ndarray | None
     field_history: tuple[Any, ...]
+
+
+class _MemoryRecurrence(NamedTuple):
+    """Coefficients of the memory of one material for the uniform step.
+
+    With the increments ``d^n = p^{n+1} - p^n``, the modes and the discrete
+    fractional derivative ``D`` advance as
+
+    ``phi^{n+1} = decay * phi^n + current * d^n + previous * d^{n-1}`` and
+    ``D^{n+1} = (decay * weights) . phi^n + implicit_weight * d^n
+    + previous_weight * d^{n-1}``.
+
+    The pressure has no history before time zero, so ``d^{-1} = 0``.
+    """
+
+    decay: np.ndarray
+    current: np.ndarray
+    previous: np.ndarray
+    weights: np.ndarray
+    implicit_weight: float
+    previous_weight: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,16 +282,27 @@ class CaputoWismerModel:
     A model without ``pml`` uses the Newmark update with
     :math:`\gamma = 1/2`. A model with ``pml`` advances the pressure, the
     velocity and the PML fields with the trapezoidal rule, and
-    ``stiffness_theta`` does not apply. Both updates average the fractional
-    term over two time levels.
+    ``stiffness_theta`` does not apply.
+
+    The memory integrates the quadratic interpolant of the pressure, as the
+    :class:`~yonderdrake.Recurrence` formulation of the time steppers does.
+    The pressure has no history before time zero, so the first step takes
+    the increment before time zero as zero. The Newmark update averages the
+    fractional term with the weights 1/4, 1/2 and 1/4 on three time levels.
+    The trapezoidal update averages it over two. Both updates are second
+    order in time with attenuation.
+
+    ``tests/integration/test_caputo_wismer_firedrake.py`` measures the error
+    of one eigenmode against the exact fractional oscillator. The test uses
+    ``alpha=0.8``, a damping of 1.0, :math:`\beta = 1/4` and 20, 40 and 80
+    steps to time 1. The largest errors over ten times are 7.42e-4, 2.12e-4
+    and 5.89e-5.
 
     The Newmark update has a step limit on the product of ``dt`` and
     :math:`\omega`, the largest angular frequency of the discrete wave
-    operator. Without attenuation, the product must stay below
-    :math:`2/\sqrt{1-4\beta}`, and :math:`\beta \geq 1/4` has no limit. With
-    attenuation, the average of the fractional term lowers the limit to
-    :math:`1/\sqrt{1/2-\beta}`: 1.41 for :math:`\beta = 0` and 2 for
-    :math:`\beta = 1/4`. Then :math:`\beta \geq 1/2` has no limit.
+    operator. The product must stay below :math:`2/\sqrt{1-4\beta}`, and
+    :math:`\beta \geq 1/4` has no limit. Attenuation does not change the
+    limit.
 
     With ``pml`` and its ``outer_boundary`` set, the model sets the pressure
     to zero on the boundary of the mesh.
@@ -478,22 +510,40 @@ class CaputoWismerModel:
             self.representation.spectrum(float(material.alpha))
             for material in self._effective_materials
         )
+        # The memory integrates the quadratic interpolant of the pressure, as
+        # the Recurrence formulation of the time steppers does, so the
+        # fractional derivative D^n is second order in the step.
         recurrence = []
-        implicit_weights = []
         for spectrum in spectra:
-            decay, interpolation, implicit_weight = recurrence_coefficients(
-                spectrum,
-                step_size,
-                final_time=num_steps * step_size,
+            decay, current, previous, implicit_weight, previous_weight = (
+                quadratic_recurrence_coefficients(
+                    spectrum,
+                    step_size,
+                    previous_step_size=step_size,
+                    final_time=num_steps * step_size,
+                )
             )
-            recurrence.append((decay, interpolation, spectrum.weights))
-            implicit_weights.append(implicit_weight)
+            recurrence.append(
+                _MemoryRecurrence(
+                    decay,
+                    current,
+                    previous,
+                    spectrum.weights,
+                    implicit_weight,
+                    previous_weight,
+                )
+            )
         self._recurrence = tuple(recurrence)
-        self._implicit_weights = tuple(implicit_weights)
-        # The attenuation is centred by averaging the memory sum
-        # S^n = sum_k w_k phi_k^n over two time levels, so the implicit part
-        # carries half of the end-of-step weight.
-        self._memory_weights = tuple(0.5 * weight for weight in implicit_weights)
+        # The attenuation is centred by an average of D over the time levels
+        # n + 1, n and n - 1. The Newmark update uses the weights 1/4, 1/2,
+        # 1/4 and the trapezoidal PML update the weights 1/2, 1/2, 0, which is
+        # the same average once the velocity is eliminated. The matrix of the
+        # step carries the part of D^{n+1} that multiplies p^{n+1}.
+        self._level_weights = (0.25, 0.5, 0.25) if pml is None else (0.5, 0.5, 0.0)
+        self._memory_weights = tuple(
+            self._level_weights[0] * coefficients.implicit_weight
+            for coefficients in recurrence
+        )
 
         self._filter_left = None
         self._filter_solver = None
@@ -923,14 +973,16 @@ class CaputoWismerModel:
         self,
         current: Any,
         previous: Any,
+        previous_increment: np.ndarray,
         modes: tuple[np.ndarray, ...],
-        previous_memory: tuple[np.ndarray, ...],
+        memory: tuple[np.ndarray, ...],
         step: int,
     ) -> Any:
         """Right side of the Newmark update centred on ``current`` at ``step``.
 
-        The attenuation uses the average of the memory sums at the next and
-        the previous level, so ``previous_memory`` holds ``S^{n-1}``.
+        The attenuation uses ``(D^{n+1} + 2 D^n + D^{n-1}) / 4``. The rows of
+        each array in ``memory`` hold ``D^n`` and ``D^{n-1}``, and
+        ``previous_increment`` holds ``p^n - p^{n-1}`` for the memory.
         """
         assert self.stiffness_theta is not None
         theta = self.stiffness_theta
@@ -975,26 +1027,74 @@ class CaputoWismerModel:
                 0.5 / self.dt,
                 work=work,
             )
-        for damping, mode_values, memory_sum, coefficients, implicit_weight in zip(
+        for damping, mode_values, levels, coefficients in zip(
             self._damping,
             modes,
-            previous_memory,
+            memory,
             self._recurrence,
-            self._implicit_weights,
             strict=True,
         ):
-            decay, _, weights = coefficients
-            np.matmul(
-                -(decay * weights),
+            self._explicit_attenuation(
+                coefficients,
                 mode_values,
-                out=material_state.dat.data,
+                levels,
+                current,
+                previous_increment,
+                out=material_state,
             )
-            material_state.dat.data[:] += implicit_weight * current.dat.data_ro
-            material_state.dat.data[:] -= memory_sum
             action_state = self._filter_primal(material_state, out=filtered_state)
-            self._matrix_axpy(damping, action_state, rhs, 0.5, work=work)
+            self._matrix_axpy(damping, action_state, rhs, -1.0, work=work)
         self._source_rhs(rhs, ((step, 1.0),))
         return rhs
+
+    def _explicit_attenuation(
+        self,
+        coefficients: _MemoryRecurrence,
+        mode_values: np.ndarray,
+        levels: np.ndarray,
+        current: Any,
+        previous_increment: np.ndarray,
+        *,
+        out: Any,
+    ) -> None:
+        """Set ``out`` to the averaged ``D`` without its ``p^{n+1}`` part."""
+        new, present, old = self._level_weights
+        data = out.dat.data
+        np.matmul(
+            new * (coefficients.decay * coefficients.weights),
+            mode_values,
+            out=data,
+        )
+        data -= new * coefficients.implicit_weight * current.dat.data_ro
+        data += new * coefficients.previous_weight * previous_increment
+        data += present * levels[0]
+        data += old * levels[1]
+
+    def _advance_memory(
+        self,
+        modes: tuple[np.ndarray, ...],
+        memory: tuple[np.ndarray, ...],
+        increment: np.ndarray,
+        previous_increment: np.ndarray,
+    ) -> None:
+        """Advance the modes and the levels of ``D`` by one step."""
+        for mode_values, levels, coefficients in zip(
+            modes,
+            memory,
+            self._recurrence,
+            strict=True,
+        ):
+            levels[1] = levels[0]
+            np.matmul(
+                coefficients.decay * coefficients.weights,
+                mode_values,
+                out=levels[0],
+            )
+            levels[0] += coefficients.implicit_weight * increment
+            levels[0] += coefficients.previous_weight * previous_increment
+            mode_values *= coefficients.decay[:, None]
+            mode_values += coefficients.current[:, None] * increment[None, :]
+            mode_values += coefficients.previous[:, None] * previous_increment[None, :]
 
     def _consistent_previous(self, initial_pressure: Any) -> Any:
         """Return ``p^{-1} = p^0 + dt^2 a^0 / 2`` for a field at rest.
@@ -1033,8 +1133,10 @@ class CaputoWismerModel:
     def _solve_pml_step(
         self,
         current: Any,
+        previous_increment: np.ndarray,
         velocity: Any,
         modes: tuple[np.ndarray, ...],
+        memory: tuple[np.ndarray, ...],
         auxiliaries: tuple[Any, ...],
         integral: Any | None,
         step: int,
@@ -1062,21 +1164,21 @@ class CaputoWismerModel:
         velocity_block = rhs.subfunctions[1]
         material_state = self._function("caputo_wismer_pml_material_state")
         filtered_state = self._function("caputo_wismer_pml_filtered_material_state")
-        for damping, mode_values, coefficients, implicit_weight in zip(
+        for damping, mode_values, levels, coefficients in zip(
             self._damping,
             modes,
+            memory,
             self._recurrence,
-            self._implicit_weights,
             strict=True,
         ):
-            decay, _, weights = coefficients
-            # (S^{n+1} + S^n) / 2 with S^n = weights . modes.
-            np.matmul(
-                -((decay + 1.0) * weights),
+            self._explicit_attenuation(
+                coefficients,
                 mode_values,
-                out=material_state.dat.data,
+                levels,
+                current,
+                previous_increment,
+                out=material_state,
             )
-            material_state.dat.data[:] += implicit_weight * current.dat.data_ro
             action_state = self._filter_primal(
                 material_state,
                 out=filtered_state,
@@ -1085,7 +1187,7 @@ class CaputoWismerModel:
                 damping,
                 action_state,
                 velocity_block,
-                0.5,
+                -1.0,
                 work=work,
             )
         self._source_rhs(velocity_block, ((step, 0.5), (step + 1, 0.5)))
@@ -1156,11 +1258,14 @@ class CaputoWismerModel:
         )
         velocity = self._function("caputo_wismer_velocity")
         modes = tuple(
-            np.zeros((decay.size, current.dat.data_ro.size), dtype=np.float64)
-            for decay, _, _ in self._recurrence
+            np.zeros(
+                (coefficients.decay.size, current.dat.data_ro.size),
+                dtype=np.float64,
+            )
+            for coefficients in self._recurrence
         )
-        previous_memory = tuple(
-            np.zeros(current.dat.data_ro.size, dtype=np.float64)
+        memory = tuple(
+            np.zeros((2, current.dat.data_ro.size), dtype=np.float64)
             for _ in self._recurrence
         )
         auxiliaries, integral = self._new_pml_state()
@@ -1177,13 +1282,15 @@ class CaputoWismerModel:
             sensor_data[0] = self.sensors.sample(current)
         history = [current.copy(deepcopy=True)] if record_history else []
         increment = self._function("caputo_wismer_pressure_increment")
+        previous_increment = self._function("caputo_wismer_previous_increment")
         for step in range(self.num_steps):
             if self.pml is None:
                 pressure_rhs = self._pressure_rhs(
                     current,
                     previous,
+                    previous_increment.dat.data_ro,
                     modes,
-                    previous_memory,
+                    memory,
                     step,
                 )
                 next_pressure = self._solve_scalar_step(pressure_rhs)
@@ -1198,24 +1305,23 @@ class CaputoWismerModel:
                     next_integral,
                 ) = self._solve_pml_step(
                     current,
+                    previous_increment.dat.data_ro,
                     velocity,
                     modes,
+                    memory,
                     auxiliaries,
                     integral,
                     step,
                 )
             increment.assign(next_pressure)
             increment -= current
-            for mode_values, memory_sum, coefficients in zip(
+            self._advance_memory(
                 modes,
-                previous_memory,
-                self._recurrence,
-                strict=True,
-            ):
-                decay, interpolation, weights = coefficients
-                np.matmul(weights, mode_values, out=memory_sum)
-                mode_values *= decay[:, None]
-                mode_values += interpolation[:, None] * increment.dat.data_ro[None, :]
+                memory,
+                increment.dat.data_ro,
+                previous_increment.dat.data_ro,
+            )
+            previous_increment.assign(increment)
             previous.assign(current)
             current.assign(next_pressure)
             velocity.assign(next_velocity)
@@ -1232,6 +1338,81 @@ class CaputoWismerModel:
             sensor_data=sensor_data,
             field_history=tuple(history),
         )
+
+    def _new_adjoint_memory(
+        self, size: int
+    ) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...], np.ndarray]:
+        """Zero multipliers of the modes, of the levels of ``D``, and of the
+        previous increment."""
+        modes = tuple(
+            np.zeros((coefficients.decay.size, size), dtype=np.float64)
+            for coefficients in self._recurrence
+        )
+        memory = tuple(np.zeros((2, size), dtype=np.float64) for _ in self._recurrence)
+        return modes, memory, np.zeros(size, dtype=np.float64)
+
+    def _advance_memory_transpose(
+        self,
+        adjoint_modes: tuple[np.ndarray, ...],
+        adjoint_memory: tuple[np.ndarray, ...],
+        adjoint_increment: np.ndarray,
+        next_pressure: Any,
+        current_pressure: Any,
+    ) -> None:
+        """Transpose of :meth:`_advance_memory` with respect to the increments.
+
+        On entry ``adjoint_increment`` multiplies ``p^{n+1} - p^n`` as the
+        previous increment of the next step. On return it multiplies
+        ``p^n - p^{n-1}``.
+        """
+        contribution = np.empty_like(adjoint_increment)
+        previous = np.zeros_like(adjoint_increment)
+        for mode_values, levels, coefficients in zip(
+            adjoint_modes,
+            adjoint_memory,
+            self._recurrence,
+            strict=True,
+        ):
+            np.matmul(coefficients.current, mode_values, out=contribution)
+            adjoint_increment += contribution
+            adjoint_increment += coefficients.implicit_weight * levels[0]
+            np.matmul(coefficients.previous, mode_values, out=contribution)
+            previous += contribution
+            previous += coefficients.previous_weight * levels[0]
+        next_pressure.dat.data[:] += adjoint_increment
+        current_pressure.dat.data[:] -= adjoint_increment
+        adjoint_increment[:] = previous
+
+    def _explicit_attenuation_transpose(
+        self,
+        coefficients: _MemoryRecurrence,
+        mode_values: np.ndarray,
+        levels: np.ndarray,
+        adjoint_increment: np.ndarray,
+        material_action: Any,
+        current_pressure: Any,
+    ) -> None:
+        """Transpose of :meth:`_explicit_attenuation` and of the memory state.
+
+        ``material_action`` is the transposed damping applied to the
+        multiplier of the step. The method moves ``mode_values`` and
+        ``levels`` one time level back.
+        """
+        new, present, old = self._level_weights
+        action = material_action.dat.data_ro
+        self._axpy(
+            current_pressure,
+            new * coefficients.implicit_weight,
+            material_action,
+        )
+        adjoint_increment -= new * coefficients.previous_weight * action
+        history = levels[0] - new * action
+        mode_values *= coefficients.decay[:, None]
+        mode_values += (coefficients.decay * coefficients.weights)[:, None] * (
+            history[None, :]
+        )
+        levels[0] = levels[1] - present * action
+        levels[1] = -old * action
 
     def _solve_step_transpose(
         self,
@@ -1320,13 +1501,8 @@ class CaputoWismerModel:
         adjoint_integral = (
             self._covector("adjoint_pml_integral") if self.dimension == 3 else None
         )
-        adjoint_modes = tuple(
-            np.zeros((decay.size, adjoint_pressure.dat.data_ro.size), dtype=np.float64)
-            for decay, _, _ in self._recurrence
-        )
-        mode_contribution = np.empty(
-            adjoint_pressure.dat.data_ro.size,
-            dtype=np.float64,
+        adjoint_modes, adjoint_memory, adjoint_increment = self._new_adjoint_memory(
+            adjoint_pressure.dat.data_ro.size
         )
         matrix_work = self._covector("adjoint_pml_matrix_work")
         damping_action = self._covector("adjoint_pml_damping_action")
@@ -1336,20 +1512,13 @@ class CaputoWismerModel:
         for step in range(self.num_steps - 1, -1, -1):
             pressure_contribution = self._covector("adjoint_pml_pressure_input")
             velocity_contribution = self._covector("adjoint_pml_velocity_input")
-            for mode_values, coefficients in zip(
+            self._advance_memory_transpose(
                 adjoint_modes,
-                self._recurrence,
-                strict=True,
-            ):
-                decay, interpolation, _ = coefficients
-                np.matmul(
-                    interpolation,
-                    mode_values,
-                    out=mode_contribution,
-                )
-                adjoint_pressure.dat.data[:] += mode_contribution
-                pressure_contribution.dat.data[:] -= mode_contribution
-                mode_values *= decay[:, None]
+                adjoint_memory,
+                adjoint_increment,
+                adjoint_pressure,
+                pressure_contribution,
+            )
 
             velocity_multiplier, state_contribution = self._solve_pml_step_transpose(
                 adjoint_pressure,
@@ -1359,14 +1528,13 @@ class CaputoWismerModel:
             )
             self._axpy(pressure_contribution, 1.0, state_contribution.subfunctions[0])
             self._axpy(velocity_contribution, 1.0, state_contribution.subfunctions[1])
-            for damping, mode_values, coefficients, implicit_weight in zip(
+            for damping, mode_values, levels, coefficients in zip(
                 self._damping,
                 adjoint_modes,
+                adjoint_memory,
                 self._recurrence,
-                self._implicit_weights,
                 strict=True,
             ):
-                decay, _, weights = coefficients
                 damping_action.assign(0.0)
                 self._matrix_axpy(
                     damping,
@@ -1380,14 +1548,14 @@ class CaputoWismerModel:
                     damping_action,
                     out=filtered_action,
                 )
-                self._axpy(
-                    pressure_contribution,
-                    0.5 * implicit_weight,
+                self._explicit_attenuation_transpose(
+                    coefficients,
+                    mode_values,
+                    levels,
+                    adjoint_increment,
                     material_action,
+                    pressure_contribution,
                 )
-                mode_values -= (0.5 * (decay + 1.0) * weights)[
-                    :, None
-                ] * material_action.dat.data_ro[None, :]
 
             next_auxiliary_adjoint = []
             for block in state_contribution.subfunctions[2 : 2 + self.dimension]:
@@ -1452,17 +1620,10 @@ class CaputoWismerModel:
         theta = self.stiffness_theta
         adjoint_current = self.sensors.adjoint_covector(values[-1])
         adjoint_previous = self._covector("adjoint_previous_pressure")
-        adjoint_modes = tuple(
-            np.zeros((decay.size, adjoint_current.dat.data_ro.size), dtype=np.float64)
-            for decay, _, _ in self._recurrence
+        adjoint_modes, adjoint_memory, adjoint_increment = self._new_adjoint_memory(
+            adjoint_current.dat.data_ro.size
         )
         inverse_dt_squared = 1.0 / self.dt**2
-        mode_contribution = np.empty(adjoint_current.dat.data_ro.size, dtype=np.float64)
-        # The averaged attenuation also reads S^{n-1}, so each step leaves a
-        # contribution for the mode multipliers one level further back.
-        delayed_modes = tuple(
-            np.zeros_like(mode_values) for mode_values in adjoint_modes
-        )
         matrix_work = self._covector("adjoint_matrix_work")
         damping_action = self._covector("adjoint_damping_action")
         filtered_action = self._covector("adjoint_filtered_damping_action")
@@ -1472,13 +1633,13 @@ class CaputoWismerModel:
             current_contribution = self._covector("adjoint_current_contribution")
             current_contribution.assign(adjoint_previous)
             previous_contribution = self._covector("adjoint_previous_contribution")
-            for mode_values, coefficients in zip(
-                adjoint_modes, self._recurrence, strict=True
-            ):
-                _, interpolation, _ = coefficients
-                np.matmul(interpolation, mode_values, out=mode_contribution)
-                adjoint_current.dat.data[:] += mode_contribution
-                current_contribution.dat.data[:] -= mode_contribution
+            self._advance_memory_transpose(
+                adjoint_modes,
+                adjoint_memory,
+                adjoint_increment,
+                adjoint_current,
+                current_contribution,
+            )
 
             multiplier = self._solve_step_transpose(adjoint_current)
             self._matrix_axpy(
@@ -1522,15 +1683,13 @@ class CaputoWismerModel:
                     transpose=True,
                     work=matrix_work,
                 )
-            for damping, mode_values, delayed, coefficients, implicit_weight in zip(
+            for damping, mode_values, levels, coefficients in zip(
                 self._damping,
                 adjoint_modes,
-                delayed_modes,
+                adjoint_memory,
                 self._recurrence,
-                self._implicit_weights,
                 strict=True,
             ):
-                decay, _, weights = coefficients
                 damping_action.assign(0.0)
                 self._matrix_axpy(
                     damping,
@@ -1544,19 +1703,14 @@ class CaputoWismerModel:
                     damping_action,
                     out=filtered_action,
                 )
-                self._axpy(
-                    current_contribution,
-                    0.5 * implicit_weight,
+                self._explicit_attenuation_transpose(
+                    coefficients,
+                    mode_values,
+                    levels,
+                    adjoint_increment,
                     material_action,
+                    current_contribution,
                 )
-                mode_values *= decay[:, None]
-                mode_values -= delayed
-                mode_values -= (0.5 * decay * weights)[:, None] * (
-                    material_action.dat.data_ro[None, :]
-                )
-                delayed[:] = (0.5 * weights)[:, None] * material_action.dat.data_ro[
-                    None, :
-                ]
 
             self.sensors.adjoint_covector(values[step], out=observation)
             self._axpy(current_contribution, 1.0, observation)
