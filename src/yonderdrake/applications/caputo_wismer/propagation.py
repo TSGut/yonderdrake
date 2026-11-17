@@ -9,6 +9,7 @@ from typing import Any, Literal, NamedTuple
 
 import numpy as np
 
+from yonderdrake._firedrake import hold_petsc_world_communicator
 from yonderdrake.applications.caputo_wismer.model import (
     CaputoWismerMaterial,
     SensorArray,
@@ -341,6 +342,7 @@ class CaputoWismerModel:
             raise NotImplementedError(
                 "CaputoWismerModel supports scalar pressure fields only"
             )
+        hold_petsc_world_communicator(space.mesh().comm)
         dimension = int(space.mesh().geometric_dimension)
         if dimension not in {2, 3}:
             raise NotImplementedError("CaputoWismerModel supports 2D or 3D meshes")

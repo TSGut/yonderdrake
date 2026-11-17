@@ -7,7 +7,10 @@ from typing import Any
 
 import numpy as np
 
-from yonderdrake._firedrake import require_real_float64_petsc
+from yonderdrake._firedrake import (
+    hold_petsc_world_communicator,
+    require_real_float64_petsc,
+)
 from yonderdrake.time._stepper_lifecycle import (
     _CONTINUOUS_LAGRANGE,
     StepperLifecycle,
@@ -98,6 +101,7 @@ class AuxiliaryODEStepper(StepperLifecycle):
             raise NotImplementedError(
                 "AuxiliaryODE supports continuous Lagrange spaces only"
             )
+        hold_petsc_world_communicator(space.mesh().comm)
         arguments = F.arguments()
         if len(arguments) != 1:
             raise ValueError(

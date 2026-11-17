@@ -10,7 +10,10 @@ from typing import Any
 
 import numpy as np
 
-from yonderdrake._firedrake import require_real_float64_petsc
+from yonderdrake._firedrake import (
+    hold_petsc_world_communicator,
+    require_real_float64_petsc,
+)
 from yonderdrake.time._stepper_lifecycle import (
     _CONTINUOUS_LAGRANGE,
     StepperLifecycle,
@@ -117,6 +120,7 @@ class _ModalStepper(StepperLifecycle):
             raise NotImplementedError(
                 f"{formulation_name} stepping supports continuous Lagrange spaces only"
             )
+        hold_petsc_world_communicator(u.function_space().mesh().comm)
 
         self._fd = fd
         self.F = F

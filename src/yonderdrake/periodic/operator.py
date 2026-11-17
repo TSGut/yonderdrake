@@ -7,6 +7,7 @@ from typing import Any
 
 from yonderdrake._firedrake import (
     ExternalOperatorData,
+    hold_petsc_world_communicator,
     require_real_float64_petsc,
 )
 
@@ -96,6 +97,7 @@ def PeriodicFractionalLaplacian(u: Any, s: Any) -> Any:
             "2D quadrilateral rectangles, and 3D hexahedral boxes"
         )
     require_real_float64_petsc()
+    hold_petsc_world_communicator(space.mesh().comm)
 
     from yonderdrake.periodic._external import PeriodicExternalOperator
     from yonderdrake.periodic.grid import PeriodicGridMap

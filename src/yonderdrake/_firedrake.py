@@ -13,6 +13,47 @@ class ExternalOperatorData(dict[str, Any]):
         return self is other
 
 
+_WORLD_COMMUNICATOR_HELD = False
+
+
+def hold_petsc_world_communicator(comm: Any = None) -> None:
+    """Keep PETSc's communicator of COMM_WORLD alive on every rank.
+
+    SUSPECTED-PETSC-BUG(garbage-cleanup): workaround for an intermittent hang
+    of MPI runs, most often at exit. PETSc frees its inner communicator of
+    COMM_WORLD on a rank that holds no more PETSc objects. Another rank can
+    still hold an object that Python freed after the parent of the object was
+    destroyed. The next collective garbage cleanup then blocks, at the latest
+    in PetscFinalize. One object that is never destroyed keeps the
+    communicator on every rank, and the cleanup stays collective. Remove this
+    function and its calls when the cleanup no longer depends on the state of
+    one rank.
+
+    The object is created once, and all ranks of COMM_WORLD must make the
+    call together. ``import yonderdrake`` makes the call when PETSc is already
+    loaded. The constructors of the package make it with the communicator of
+    their mesh, and the call does nothing unless that communicator spans
+    COMM_WORLD.
+    """
+    global _WORLD_COMMUNICATOR_HELD
+    if _WORLD_COMMUNICATOR_HELD:
+        return
+    try:
+        from mpi4py import MPI
+        from petsc4py import PETSc
+    except ImportError:
+        return
+    world = PETSc.COMM_WORLD.tompi4py()
+    if world.size > 1:
+        if comm is not None and MPI.Comm.Compare(comm, world) not in {
+            MPI.IDENT,
+            MPI.CONGRUENT,
+        }:
+            return
+        PETSc.Vec().create(comm=PETSc.COMM_WORLD).incRef()
+    _WORLD_COMMUNICATOR_HELD = True
+
+
 def require_real_float64_petsc() -> None:
     """Reject unsupported PETSc scalar builds."""
     import numpy as np

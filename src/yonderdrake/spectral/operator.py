@@ -7,6 +7,7 @@ from typing import Any
 
 from yonderdrake._firedrake import (
     ExternalOperatorData,
+    hold_petsc_world_communicator,
     require_real_float64_petsc,
     validate_exterior_bcs,
 )
@@ -143,6 +144,7 @@ def SpectralFractionalLaplacian(
             f"only; the space of u has the element family {family!r}"
         )
     require_real_float64_petsc()
+    hold_petsc_world_communicator(space.mesh().comm)
     boundary_conditions = (
         ()
         if bcs is None

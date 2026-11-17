@@ -7,6 +7,7 @@ from typing import Any
 
 from yonderdrake._firedrake import (
     ExternalOperatorData,
+    hold_petsc_world_communicator,
     require_real_float64_petsc,
     validate_exterior_bcs,
 )
@@ -214,6 +215,7 @@ def RieszFractionalLaplacian(
             "RieszFractionalLaplacian supports continuous Lagrange degree 1 or 2"
         )
     require_real_float64_petsc()
+    hold_petsc_world_communicator(space.mesh().comm)
     boundary_conditions = validate_exterior_bcs(
         space,
         bcs,
