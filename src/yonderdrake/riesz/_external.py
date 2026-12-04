@@ -51,12 +51,19 @@ class RieszApplyManager:
         leaf_size: int,
         bcs: tuple[Any, ...],
         mass_solver_parameters: dict[str, Any],
+        realization: str = "zero_exterior",
     ) -> None:
         import firedrake as fd
 
         self._fd = fd
         self.space = space
         self.bcs = bcs
+        self.realization = realization
+        self._row_sums: np.ndarray | None = None
+        regional = realization == "regional"
+        # Without a zero trace, the zero-exterior target integrand jumps at
+        # the boundary; the regional one only has the kink exponent there.
+        zero_trace = bool(bcs) or regional
         self._hmatrix_settings = {
             "compression_tolerance": compression_tolerance,
             "admissibility": admissibility,
@@ -134,7 +141,7 @@ class RieszApplyManager:
                     lambda facets: edge_triangle_quadrature(
                         target_quadrature_degree,
                         order,
-                        zero_trace=bool(bcs),
+                        zero_trace=zero_trace,
                         exterior_facets=facets,
                     )
                 )
@@ -148,7 +155,7 @@ class RieszApplyManager:
                     lambda facets: face_tetrahedron_quadrature(
                         target_quadrature_degree,
                         order,
-                        zero_trace=bool(bcs),
+                        zero_trace=zero_trace,
                         exterior_facets=facets,
                     )
                 )
@@ -198,6 +205,17 @@ class RieszApplyManager:
                 contributions,
                 quadrature,
             )
+            regional_geometries = (
+                tuple(
+                    geometry_type.from_vertices(cell_vertices)
+                    for rank_vertices in mesh.comm.allgather(
+                        [record[1] for record in local_records]
+                    )
+                    for cell_vertices in rank_vertices
+                )
+                if regional
+                else None
+            )
             self.backend = DistributedHierarchicalRieszBackend(
                 mesh.comm,
                 local_dofs,
@@ -208,6 +226,7 @@ class RieszApplyManager:
                 compression_tolerance=compression_tolerance,
                 admissibility=admissibility,
                 leaf_size=leaf_size,
+                regional_geometries=regional_geometries,
             )
         else:
             records_by_rank = mesh.comm.allgather(local_records)
@@ -264,6 +283,7 @@ class RieszApplyManager:
                     source_evaluation=source_evaluation,
                     source_quadrature_degree=source_quadrature_degree,
                     admissibility=admissibility,
+                    regional=regional,
                 )
             elif assembly == "matfree":
                 self.backend = MatrixFreeRieszBackend(
@@ -273,6 +293,7 @@ class RieszApplyManager:
                     source_evaluation=source_evaluation,
                     source_quadrature_degree=source_quadrature_degree,
                     admissibility=admissibility,
+                    regional=regional,
                 )
             else:
                 self.backend = HierarchicalRieszBackend(
@@ -284,6 +305,7 @@ class RieszApplyManager:
                     compression_tolerance=compression_tolerance,
                     admissibility=admissibility,
                     leaf_size=leaf_size,
+                    regional=regional,
                 )
         trial = fd.TrialFunction(space)
         test = fd.TestFunction(space)
@@ -335,7 +357,11 @@ class RieszApplyManager:
         if self._distributed_hmatrix:
             with self._source.dat.vec_ro as vector:
                 local_values = np.asarray(vector.array_r).copy()
-            values = self.backend.apply_local(local_values)
+            values = (
+                self._regional_values(local_values)
+                if self.realization == "regional"
+                else self.backend.apply_local(local_values)
+            )
             result = fd.Cofunction(self.space.dual())
             with result.dat.vec as vector:
                 vector.array[:] = values
@@ -343,19 +369,69 @@ class RieszApplyManager:
             self._zero_boundary(result)
             return result
         coefficients = self._gather_coefficients(self._source)
-        if self._comm.size == 1 or isinstance(
-            self.backend,
-            DenseRieszBackend,
-        ):
-            values = self.backend.apply(coefficients)
-        else:
-            local_values = self.backend.apply_owned(
+        if self.realization == "regional":
+            return self._owned_cofunction(self._regional_values(coefficients))
+        return self._owned_cofunction(self._galerkin_values(coefficients))
+
+    def _galerkin_values(
+        self,
+        coefficients: np.ndarray,
+        *,
+        transpose: bool = False,
+    ) -> np.ndarray:
+        """Apply the target-quadrature Galerkin matrix or its transpose."""
+        if self._comm.size == 1 or isinstance(self.backend, DenseRieszBackend):
+            if transpose:
+                return np.asarray(self.backend.apply_transpose(coefficients))
+            return np.asarray(self.backend.apply(coefficients))
+        if transpose:
+            local_values = self.backend.apply_transpose_owned(
                 coefficients,
                 self._target_cells,
             )
-            values = np.empty_like(local_values)
-            self._comm.Allreduce(local_values, values)
-        return self._owned_cofunction(values)
+        else:
+            local_values = self.backend.apply_owned(coefficients, self._target_cells)
+        values = np.empty_like(local_values)
+        self._comm.Allreduce(local_values, values)
+        return np.asarray(values)
+
+    def _regional_values(self, coefficients: np.ndarray) -> np.ndarray:
+        """Apply ``C = S - diag(S 1)``, ``S`` the symmetric part of ``A``.
+
+        The energy matrix of the regional Neumann form is symmetric and
+        annihilates constants from both sides. The target quadrature of the
+        Galerkin matrix ``A`` keeps ``A 1 = 0`` to rounding but perturbs its
+        symmetry and its column sums, and with them the conservation of the
+        mean. ``C`` restores both at the size of the quadrature error.
+        """
+        if self._row_sums is None:
+            self._row_sums = 0.5 * sum(self._galerkin_pair(np.ones_like(coefficients)))
+        forward, transpose = self._galerkin_pair(coefficients)
+        return 0.5 * (forward + transpose) - self._row_sums * coefficients
+
+    def _galerkin_pair(self, coefficients: np.ndarray) -> tuple[np.ndarray, ...]:
+        """Return ``A u`` and ``A^T u``, from one kernel sweep if matrix-free.
+
+        On distributed H-matrices both act on and return the owned segment.
+        """
+        if self._distributed_hmatrix:
+            return (
+                np.asarray(self.backend.apply_local(coefficients)),
+                np.asarray(self.backend.apply_transpose_local(coefficients)),
+            )
+        if not isinstance(self.backend, MatrixFreeRieszBackend):
+            return (
+                self._galerkin_values(coefficients),
+                self._galerkin_values(coefficients, transpose=True),
+            )
+        if self._comm.size == 1:
+            return self.backend.apply_pair(coefficients)
+        local = np.concatenate(
+            self.backend.apply_pair_owned(coefficients, self._target_cells)
+        )
+        total = np.empty_like(local)
+        self._comm.Allreduce(local, total)
+        return total[: coefficients.size], total[coefficients.size :]
 
     def apply(self, operand: Any) -> Any:
         weak = self.weak_apply(operand)
@@ -382,7 +458,11 @@ class RieszApplyManager:
         if self._distributed_hmatrix:
             with primal.dat.vec_ro as vector:
                 local_values = np.asarray(vector.array_r).copy()
-            values = self.backend.apply_transpose_local(local_values)
+            values = (
+                self._regional_values(local_values)
+                if self.realization == "regional"
+                else self.backend.apply_transpose_local(local_values)
+            )
             result = fd.Cofunction(self.space.dual())
             with result.dat.vec as vector:
                 vector.array[:] = values
@@ -390,19 +470,12 @@ class RieszApplyManager:
             self._zero_boundary(result)
             return result
         coefficients = self._gather_coefficients(primal)
-        if self._comm.size == 1 or isinstance(
-            self.backend,
-            DenseRieszBackend,
-        ):
-            values = self.backend.apply_transpose(coefficients)
-        else:
-            local_values = self.backend.apply_transpose_owned(
-                coefficients,
-                self._target_cells,
-            )
-            values = np.empty_like(local_values)
-            self._comm.Allreduce(local_values, values)
-        return self._owned_cofunction(values)
+        if self.realization == "regional":
+            # The regional matrix is symmetric.
+            return self._owned_cofunction(self._regional_values(coefficients))
+        return self._owned_cofunction(
+            self._galerkin_values(coefficients, transpose=True)
+        )
 
     def diagnostics(self) -> dict[str, Any]:
         result = dict(self.backend.diagnostics())
@@ -410,6 +483,7 @@ class RieszApplyManager:
         # does before the first application.
         for name, value in self._hmatrix_settings.items():
             result.setdefault(name, value)
+        result["realization"] = self.realization
         result["riesz_mass_solves"] = self.riesz_solve_count
         result["mass_solver_parameters"] = dict(self.mass_solver_parameters)
         return result
@@ -417,6 +491,8 @@ class RieszApplyManager:
 
 class RieszExternalOperator(LinearExternalOperator):
     """The operator that :func:`~yonderdrake.RieszFractionalLaplacian` returns.
+
+    :func:`~yonderdrake.RegionalFractionalLaplacian` returns it too.
 
     Assembly of the operator alone returns a
     :class:`firedrake.function.Function`. The first application builds the data
@@ -447,6 +523,7 @@ class RieszExternalOperator(LinearExternalOperator):
             self.operator_data["leaf_size"],
             self.operator_data["bcs"],
             self.operator_data["mass_solver_parameters"],
+            self.operator_data.get("realization", "zero_exterior"),
         )
 
     def diagnostics(self) -> dict[str, Any]:
@@ -466,8 +543,12 @@ class RieszExternalOperator(LinearExternalOperator):
         ``compression_tolerance``, ``admissibility`` and ``leaf_size`` hold the
         values of the constructor arguments of the same names.
 
-        Every backend returns those eight keys and these three:
+        Every backend returns those eight keys and these four:
 
+        ``realization``
+            ``'zero_exterior'`` for
+            :func:`~yonderdrake.RieszFractionalLaplacian` and ``'regional'``
+            for :func:`~yonderdrake.RegionalFractionalLaplacian`.
         ``mass_solver_parameters``
             A copy of the PETSc options for the mass solve.
         ``applications``
@@ -494,7 +575,9 @@ class RieszExternalOperator(LinearExternalOperator):
             The time of the matrix assembly.
         ``relative_asymmetry``
             The Frobenius norm of the matrix minus its transpose, divided by the
-            Frobenius norm of the matrix.
+            Frobenius norm of the matrix. For the regional operator, this is
+            the matrix before it is made symmetric: a measure of the target
+            quadrature error.
 
         ``'matfree'`` adds:
 
@@ -530,6 +613,7 @@ class RieszExternalOperator(LinearExternalOperator):
         if manager is None:
             return {
                 "assembly": self.operator_data["assembly"],
+                "realization": self.operator_data.get("realization", "zero_exterior"),
                 "source_evaluation": self.operator_data["source_evaluation"],
                 "source_quadrature_degree": self.operator_data[
                     "source_quadrature_degree"

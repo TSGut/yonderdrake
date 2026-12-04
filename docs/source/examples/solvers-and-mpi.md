@@ -86,5 +86,7 @@ serial. The mass solve defaults to CG with a Jacobi preconditioner, and
 `matfree` copies the source geometry of every MPI rank to every MPI rank, so
 its memory on each MPI rank grows with the global mesh. `hmatrix` distributes
 its rows by PETSc ownership and stores only the blocks of the rows it owns.
+The regional operator uses the same backends; its `hmatrix` also keeps the
+geometry of every cell on every MPI rank.
 
 {ref}`memory-storage` tabulates the storage of each method and operator.

@@ -5,7 +5,7 @@ import sys
 from yonderdrake._firedrake import hold_petsc_world_communicator
 from yonderdrake._version import __version__
 from yonderdrake.periodic import PeriodicFractionalLaplacian
-from yonderdrake.riesz import RieszFractionalLaplacian
+from yonderdrake.riesz import RegionalFractionalLaplacian, RieszFractionalLaplacian
 from yonderdrake.spectral import SpectralFractionalLaplacian
 from yonderdrake.time import (
     AlikhanovL21Sigma,
@@ -58,6 +58,7 @@ __all__ = [
     "Oscillator",
     "PeriodicFractionalLaplacian",
     "Recurrence",
+    "RegionalFractionalLaplacian",
     "RiemannLiouvilleDerivative",
     "RieszFractionalLaplacian",
     "SineDiffusive",

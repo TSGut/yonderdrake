@@ -315,5 +315,5 @@ Stored state for $N$ physical degrees of freedom and $L$ memory modes:
 | Spectral `all` | One matrix and KSP per sinc shift |
 | Riesz dense | $N^2$ weak entries |
 | Riesz matrix-free | No $N^2$ matrix. Global source geometry and the current coefficient vector are replicated |
-| Riesz H-matrix | Local dense near blocks and low-rank far factors |
+| Riesz H-matrix | Local dense near blocks and low-rank far factors; the regional operator also replicates the cell geometry |
 | Periodic Fourier | Distributed grid and Fourier work arrays |

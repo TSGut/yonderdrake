@@ -1,6 +1,6 @@
 # Fractional space
 
-Yonderdrake has three spatial operators. Each one is a UFL term: build it
+Yonderdrake has four spatial operators. Each one is a UFL term: build it
 from the field and use it in a residual. A solve that contains a spatial
 operator needs {ref}`matrix-free solver parameters
 <matrix-free-solver-parameters>`.
@@ -15,6 +15,7 @@ Choose the operator by the physical model:
 | Fractional power of the Dirichlet Laplacian on a bounded domain | `SpectralFractionalLaplacian(u, s, bcs=bc)` | `CG` or `Q` space, scalar, vector or tensor, in 1D, 2D or 3D. Homogeneous Dirichlet `bcs` on the whole boundary. | Yes |
 | Insulated boundary | `SpectralFractionalLaplacian(u, s)` | The same spaces. No `bcs`, which selects the Neumann condition. | Yes |
 | Field that is zero outside the domain | `RieszFractionalLaplacian(u, s)` | Scalar CG1 or CG2 space on affine triangles in 2D or affine tetrahedra in 3D. `bcs` for $s\geq1/2$. | `matfree` and `hmatrix` backends |
+| Nonlocal interaction inside the domain only, insulated boundary | `RegionalFractionalLaplacian(u, s)` | The same spaces. No `bcs`, which selects the Neumann condition; `bcs` select the zero-trace realization. | `matfree` and `hmatrix` backends |
 | Periodic cell | `PeriodicFractionalLaplacian(u, s)` | Scalar degree-one space on a uniform, fully periodic interval, quadrilateral rectangle, or hexahedral box. No `bcs`. | Yes |
 
 The operators differ in the cost of one application:
@@ -22,11 +23,11 @@ The operators differ in the cost of one application:
 | Operator | Cost of one application |
 | --- | --- |
 | Spectral | One shifted elliptic solve for each sinc node |
-| Riesz, `matfree` backend | $O(N^2)$ kernel evaluations for $N$ degrees of freedom |
-| Riesz, `dense` or `hmatrix` backend | One matrix product, after one assembly |
+| Riesz or regional, `matfree` backend | $O(N^2)$ kernel evaluations for $N$ degrees of freedom |
+| Riesz or regional, `dense` or `hmatrix` backend | One matrix product, after one assembly |
 | Periodic | One forward and one inverse FFT |
 
-The three operators have different definitions.
+The four operators have different definitions.
 `SpectralFractionalLaplacian` applies the fractional power of the Laplacian
 with a homogeneous boundary condition $B$ on $\partial\Omega$. Without `bcs`,
 $B$ is the Neumann condition. With `bcs`, $B$ is the Dirichlet condition.
@@ -43,6 +44,17 @@ $$
 C_{2,s}\operatorname{PV}\int_{\mathbb R^2}
 \frac{u(x)-u(y)}{|x-y|^{2+2s}}\,dy .
 $$
+
+`RegionalFractionalLaplacian` integrates the same kernel over the domain
+only ({ref}`regional-laplacian`):
+
+$$
+C_{2,s}\operatorname{PV}\int_{\Omega}
+\frac{u(x)-u(y)}{|x-y|^{2+2s}}\,dy .
+$$
+
+Without `bcs` the boundary is insulated: constants are in the kernel, and the
+mean is conserved.
 
 `PeriodicFractionalLaplacian` acts on a flat periodic cell through the
 Fourier-series multiplier
@@ -172,6 +184,30 @@ In 3D, follow these rules:
 The {ref}`Koch snowflake <fractional-snowflake-gallery>` and
 {ref}`maze <fractional-maze-gallery>` gallery experiments compare this
 operator with the classical and spectral operators.
+
+## Regional, Neumann or Dirichlet
+
+The operator integrates over the domain only
+({doc}`../theory/regional-laplacian`). Without `bcs` the boundary is
+insulated. `demos/fractional_space/regional_neumann.py` solves a steady
+problem with a source and an equal sink:
+
+```{literalinclude} ../../../demos/fractional_space/regional_neumann.py
+:language: python
+:start-after: "[docs-begin operator]"
+:end-before: "[docs-end operator]"
+:dedent: 4
+```
+
+A steady Neumann problem is unique only up to a constant: the solve needs the
+constant nullspace, and the mean is fixed afterwards. A time-dependent
+residual needs neither.
+
+The operator has these requirements:
+
+- The spaces and meshes are those of the Riesz operator.
+- `bcs` are optional at every order. Homogeneous Dirichlet `bcs` on the whole
+  boundary select the realization on functions of zero trace.
 
 ## Periodic Fourier
 

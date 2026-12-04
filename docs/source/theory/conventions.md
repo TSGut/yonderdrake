@@ -12,8 +12,8 @@ the time pages.
 - $s$ is a fractional power of the Laplacian, $0<s<1$.
 - $d$ is the spatial dimension.
 - $(-\Delta)^s$ is always written together with its realization, because the
-  spectral, zero-exterior Riesz, and periodic Fourier operators are
-  different operators.
+  spectral, zero-exterior Riesz, regional, and periodic Fourier operators
+  are different operators.
 
 Both $\alpha$ and $s$ are fixed at construction and lie in the open unit
 interval.
@@ -24,6 +24,7 @@ interval.
 | --- | --- |
 | Spectral | A fractional power of the Laplacian with homogeneous Dirichlet or natural Neumann conditions ({doc}`spectral-laplacian`). |
 | Zero-exterior Riesz | A whole-space integral applied after extending the interior function by zero, also called the restricted fractional Laplacian ({doc}`riesz-laplacian`). |
+| Regional | The Riesz kernel integrated over the domain only, with an insulated (Neumann) or zero-trace boundary ({doc}`regional-laplacian`). |
 | Periodic Fourier | A Fourier-series multiplier on a uniform flat periodic cell ({doc}`periodic-laplacian`). |
 
 ## Fourier transform

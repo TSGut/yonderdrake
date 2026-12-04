@@ -19,6 +19,7 @@ from yonderdrake.riesz.hmatrix import (
     _build_cluster,
 )
 from yonderdrake.riesz.outer_quadrature import SimplexQuadrature
+from yonderdrake.riesz.regional import constant_source_weights
 from yonderdrake.riesz.source_evaluation import (
     PreparedSourcePiece,
     SourceActionEvaluator,
@@ -119,8 +120,12 @@ class PairEntryEvaluator:
         pair_admissible: bool | None = False,
         source_action: SourceActionEvaluator | None = None,
         prepared_supports: tuple[tuple[PreparedSourcePiece, ...], ...] | None = None,
+        regional_weights: dict[bytes, np.ndarray] | None = None,
     ) -> None:
         self.rows = rows
+        # With the regional realization, (-Delta)^s 1_Omega at the target
+        # points of each local target cell, keyed by its vertices.
+        self.regional_weights = regional_weights
         self.columns = columns
         self.order = order
         records: tuple[DistributedColumn, ...] = rows or columns
@@ -197,8 +202,40 @@ class PairEntryEvaluator:
                     target.points,
                 )
                 value += float(np.dot(target.weights, actions))
+        if self.regional_weights is not None:
+            value -= self._regional_term(row_record, self.columns[key[1]].support)
         self._entries[key] = value
         return value
+
+    def _regional_term(
+        self,
+        row_record: DistributedDof,
+        support: tuple[SimplexPiece, ...],
+    ) -> float:
+        """``sum_q w_q phi_i(x_q) phi_j(x_q) (-Delta)^s 1_Omega(x_q)``.
+
+        Only target cells that the column's support shares contribute; the
+        subtraction happens at the target points, before their sum.
+        """
+        assert self.regional_weights is not None
+        total = 0.0
+        for target in row_record.row_parts:
+            for piece in support:
+                vertices = target.geometry.vertices
+                if not np.array_equal(vertices, piece.geometry.vertices):
+                    continue
+                column_values = np.fromiter(
+                    (piece.polynomial(point) for point in target.points),
+                    dtype=np.float64,
+                    count=target.points.shape[0],
+                )
+                total += float(
+                    np.dot(
+                        target.weights * column_values,
+                        self.regional_weights[target.geometry.vertices.tobytes()],
+                    )
+                )
+        return total
 
     def row(self, row: int, columns: np.ndarray) -> np.ndarray:
         return np.fromiter(
@@ -374,8 +411,13 @@ class DistributedHierarchicalRieszBackend:
         compression_tolerance: float,
         admissibility: float,
         leaf_size: int,
+        regional_geometries: tuple[SimplexGeometry, ...] | None = None,
     ) -> None:
         self.comm = comm
+        # The regional realization needs every cell's geometry on every rank
+        # (no basis data): each rank evaluates (-Delta)^s 1_Omega at the
+        # target points of its own rows once.
+        self.regional_geometries = regional_geometries
         self.local_dofs = local_dofs
         self.order = order
         self.quadrature = quadrature
@@ -406,8 +448,43 @@ class DistributedHierarchicalRieszBackend:
         self._far_field_ranks: list[int] = []
         self._build()
 
+    def _regional_weights(self) -> dict[bytes, np.ndarray] | None:
+        """Return ``(-Delta)^s 1_Omega`` at the local target points."""
+        geometries = self.regional_geometries
+        if geometries is None:
+            return None
+        index = {
+            geometry.vertices.tobytes(): cell
+            for cell, geometry in enumerate(geometries)
+        }
+        points: dict[int, np.ndarray] = {}
+        for dof in self.local_dofs:
+            for target in dof.row_parts:
+                cell = index[target.geometry.vertices.tobytes()]
+                points.setdefault(cell, target.points)
+        source_action = SourceActionEvaluator(
+            int(geometries[0].vertices.shape[1]),
+            self.order,
+            self.source_evaluation,
+            self.source_quadrature_degree,
+        )
+        weights = constant_source_weights(
+            geometries,
+            points,
+            sorted(points),
+            source_action,
+            self.admissibility,
+        )
+        self._source_endpoint_evaluations += source_action.endpoint_evaluations
+        self._source_gauss_evaluations += source_action.quadrature_evaluations
+        return {
+            geometries[cell].vertices.tobytes(): values
+            for cell, values in weights.items()
+        }
+
     def _build(self) -> None:
         started = perf_counter()
+        regional_weights = self._regional_weights()
         row_root = (
             _cluster(self.local_dofs, self.leaf_size) if self.local_dofs else None
         )
@@ -442,6 +519,7 @@ class DistributedHierarchicalRieszBackend:
                 self.order,
                 pair_admissible=False,
                 source_action=source_action,
+                regional_weights=regional_weights,
             )
             far_evaluator = PairEntryEvaluator(
                 self.local_dofs,
@@ -451,6 +529,7 @@ class DistributedHierarchicalRieszBackend:
                 pair_admissible=None,
                 source_action=source_action,
                 prepared_supports=near_evaluator.prepared_supports,
+                regional_weights=regional_weights,
             )
 
             def add_blocks(

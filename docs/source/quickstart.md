@@ -128,9 +128,9 @@ Jacobian applies the operator once per degree of freedom. With
 `firedrake.MassInvPC` preconditions with the inverse mass matrix and needs no
 assembled Jacobian. {doc}`examples/solvers-and-mpi` covers other solver choices.
 
-`SpectralFractionalLaplacian`, `RieszFractionalLaplacian`, and
-`PeriodicFractionalLaplacian` are three different operators, not three
-approximations of one. {ref}`spectral-vs-riesz` gives the choice.
+`SpectralFractionalLaplacian`, `RieszFractionalLaplacian`,
+`RegionalFractionalLaplacian`, and `PeriodicFractionalLaplacian` are four
+different operators, not four approximations of one. {ref}`spectral-vs-riesz` gives the choice.
 
 ## Controlling numerical error
 

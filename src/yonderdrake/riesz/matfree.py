@@ -10,6 +10,7 @@ import numpy as np
 from yonderdrake.riesz.admissibility import _admissible_cells
 from yonderdrake.riesz.dense import RieszMeshData
 from yonderdrake.riesz.outer_quadrature import SimplexQuadrature
+from yonderdrake.riesz.regional import constant_source_weights
 from yonderdrake.riesz.source_evaluation import (
     PreparedSourcePiece,
     SourceActionEvaluator,
@@ -33,8 +34,14 @@ class MatrixFreeRieszBackend:
         source_evaluation: SourceEvaluation = "endpoint",
         source_quadrature_degree: int = 4,
         admissibility: float = 1.0,
+        regional: bool = False,
     ) -> None:
         self.mesh_data = mesh_data
+        # The regional realization subtracts u(x) (-Delta)^s 1_Omega(x) at
+        # every target point (see yonderdrake.riesz.regional).
+        self.regional = regional
+        self._regional_weights: dict[int, np.ndarray] = {}
+        self._basis_cache: dict[int, np.ndarray] = {}
         self.order = order
         self.quadrature = quadrature
         self.source_evaluation = source_evaluation
@@ -90,8 +97,16 @@ class MatrixFreeRieszBackend:
             )
         )
         result = np.zeros_like(values)
+        target_cells = [int(cell) for cell in target_cells]
+        weights = self._killing_weights(target_cells)
         for index, actions in self._source_actions(target_cells, cell_pieces):
-            weighted_actions = self._target_weights[index] * np.sum(actions, axis=0)
+            pointwise = np.sum(actions, axis=0)
+            if self.regional:
+                field = values[self.mesh_data.cell_dofs[index]] @ self._basis_values(
+                    index
+                )
+                pointwise = pointwise - field * weights[index]
+            weighted_actions = self._target_weights[index] * pointwise
             points = self._target_points[index]
             for global_index, polynomial in zip(
                 self.mesh_data.cell_dofs[index],
@@ -168,11 +183,117 @@ class MatrixFreeRieszBackend:
                 active.append(index)
                 test_values[index] = combined * self._target_weights[index]
         result = np.zeros_like(values)
+        weights = self._killing_weights(active)
         for index, actions in self._source_actions(active, cell_pieces):
             np.add.at(result, piece_dofs, actions @ test_values[index])
+            if self.regional:
+                np.add.at(
+                    result,
+                    self.mesh_data.cell_dofs[index],
+                    -self._basis_values(index) @ (test_values[index] * weights[index]),
+                )
         self.transpose_count += 1
         self.apply_seconds += perf_counter() - started
         return result
+
+    def apply_pair(self, coefficients: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        return self.apply_pair_owned(
+            coefficients,
+            range(len(self.mesh_data.cell_dofs)),
+        )
+
+    def apply_pair_owned(
+        self,
+        coefficients: np.ndarray,
+        target_cells: Iterable[int],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return ``A u`` and ``A^T u`` from one sweep over the given targets.
+
+        Both products need the action of every source basis function at
+        every target point: ``A u`` sums them with the coefficients of
+        ``u`` and tests with the target basis, ``A^T u`` tests them with
+        ``u`` at the target points. One evaluation of those actions serves
+        both.
+        """
+        started = perf_counter()
+        values = np.asarray(coefficients, dtype=np.float64)
+        cell_pieces = self._basis_pieces()
+        piece_dofs = self._piece_dofs()
+        piece_values = values[piece_dofs]
+        forward = np.zeros_like(values)
+        transpose = np.zeros_like(values)
+        cells = [int(cell) for cell in target_cells]
+        weights = self._killing_weights(cells)
+        for index, actions in self._source_actions(cells, cell_pieces):
+            dofs = self.mesh_data.cell_dofs[index]
+            basis = self._basis_values(index)
+            field = values[dofs] @ basis
+            target_weights = self._target_weights[index]
+            pointwise = piece_values @ actions
+            if self.regional:
+                pointwise = pointwise - field * weights[index]
+            forward[dofs] += basis @ (target_weights * pointwise)
+            tested = target_weights * field
+            np.add.at(transpose, piece_dofs, actions @ tested)
+            if self.regional:
+                transpose[dofs] -= basis @ (tested * weights[index])
+        self.apply_count += 1
+        self.transpose_count += 1
+        self.apply_seconds += perf_counter() - started
+        return forward, transpose
+
+    def _basis_pieces(self) -> tuple[tuple[SimplexPiece, ...], ...]:
+        return tuple(
+            tuple(SimplexPiece(geometry, polynomial) for polynomial in basis)
+            for geometry, basis in zip(
+                self.mesh_data.geometries,
+                self.mesh_data.local_basis,
+                strict=True,
+            )
+        )
+
+    def _piece_dofs(self) -> np.ndarray:
+        return np.asarray(
+            [
+                int(global_index)
+                for cell in self.mesh_data.cell_dofs
+                for global_index in cell
+            ],
+            dtype=np.int64,
+        )
+
+    def _basis_values(self, index: int) -> np.ndarray:
+        """Return the local basis at the target points of one cell."""
+        values = self._basis_cache.get(index)
+        if values is None:
+            points = self._target_points[index]
+            values = np.array(
+                [
+                    [polynomial(point) for point in points]
+                    for polynomial in self.mesh_data.local_basis[index]
+                ],
+                dtype=np.float64,
+            )
+            self._basis_cache[index] = values
+        return values
+
+    def _killing_weights(self, target_cells: list[int]) -> dict[int, np.ndarray]:
+        """Return ``(-Delta)^s 1_Omega`` at the points of the given cells."""
+        if not self.regional:
+            return {}
+        missing = [cell for cell in target_cells if cell not in self._regional_weights]
+        if missing:
+            self._regional_weights.update(
+                constant_source_weights(
+                    self.mesh_data.geometries,
+                    self._target_points,
+                    missing,
+                    self._source_action,
+                    self.admissibility,
+                    points_per_batch=self.points_per_batch,
+                )
+            )
+        return self._regional_weights
 
     def _source_actions(
         self,

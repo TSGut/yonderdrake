@@ -33,6 +33,11 @@ the reconstruction.
 {doc}`examples/spatial-operators` gives the requirements.
 {doc}`theory/riesz-laplacian` gives the method and the backends.
 
+## Regional fractional Laplacian
+
+{doc}`examples/spatial-operators` gives the requirements.
+{doc}`theory/regional-laplacian` gives the method.
+
 ## Periodic Fourier fractional Laplacian
 
 {doc}`examples/spatial-operators` gives the requirements.

@@ -52,6 +52,7 @@ mpi-2:
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 2 $(PYTHON) -m pytest tests/integration/test_spectral_mpi.py::test_distributed_spectral_two_ranks
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 2 $(PYTHON) -m pytest tests/integration/test_spectral_mpi.py::test_spectral_rejects_discontinuous_space_two_ranks
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 2 $(PYTHON) -m pytest tests/integration/test_riesz_mpi.py::test_distributed_matfree_two_ranks
+	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 2 $(PYTHON) -m pytest tests/integration/test_riesz_mpi.py::test_distributed_regional_two_ranks
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 2 $(PYTHON) -m pytest 'tests/integration/test_riesz_mpi.py::test_distributed_hmatrix_two_ranks[1]'
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 2 $(PYTHON) -m pytest 'tests/integration/test_riesz_mpi.py::test_distributed_hmatrix_two_ranks[2]'
 	$(MPIEXEC) $(MPIEXEC_FLAGS) -n 2 $(PYTHON) -m pytest 'tests/integration/test_riesz_mpi.py::test_distributed_tetrahedral_hmatrix_two_ranks[1]'

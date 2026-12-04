@@ -56,4 +56,4 @@ the sinc quadrature analysis.
 
 The {doc}`Riesz operator <riesz-laplacian>` and the
 {doc}`periodic Fourier operator <periodic-laplacian>` are different
-operators. {ref}`spectral-vs-riesz` compares the three.
+operators. {ref}`spectral-vs-riesz` compares all four.

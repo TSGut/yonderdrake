@@ -134,14 +134,50 @@ def RieszFractionalLaplacian(
     A change of ``s`` after construction raises ``RuntimeError`` at the next
     application. Build a new operator for a new order.
     """
+    if extension != "zero":
+        raise ValueError("extension must be 'zero'")
+    return _build_operator(
+        u,
+        s,
+        realization="zero_exterior",
+        source_evaluation=source_evaluation,
+        source_quadrature_degree=source_quadrature_degree,
+        target_quadrature_degree=target_quadrature_degree,
+        target_quadrature_rule=target_quadrature_rule,
+        assembly=assembly,
+        compression_tolerance=compression_tolerance,
+        admissibility=admissibility,
+        leaf_size=leaf_size,
+        bcs=bcs,
+        mass_solver_parameters=mass_solver_parameters,
+    )
+
+
+def _build_operator(
+    u: Any,
+    s: Any,
+    *,
+    realization: str,
+    source_evaluation: str,
+    source_quadrature_degree: int,
+    target_quadrature_degree: int,
+    target_quadrature_rule: str,
+    assembly: str,
+    compression_tolerance: float,
+    admissibility: float,
+    leaf_size: int,
+    bcs: Any,
+    mass_solver_parameters: Any,
+) -> Any:
+    """Validate the arguments shared by the Riesz and regional operators."""
+    regional = realization == "regional"
+    name = "RegionalFractionalLaplacian" if regional else "RieszFractionalLaplacian"
     try:
         order = float(s)
     except (TypeError, ValueError) as error:
         raise TypeError("s must be a real scalar") from error
     if not isfinite(order) or not 0.0 < order < 1.0:
         raise ValueError("s must satisfy 0 < s < 1")
-    if extension != "zero":
-        raise ValueError("extension must be 'zero'")
     if source_evaluation not in {"endpoint", "hybrid"}:
         raise ValueError("source_evaluation must be 'endpoint' or 'hybrid'")
     if target_quadrature_rule not in {"boundary", "ordinary"}:
@@ -194,9 +230,7 @@ def RieszFractionalLaplacian(
             "u must be a Firedrake Function or symbolic coefficient"
         ) from error
     if u.ufl_shape != ():
-        raise NotImplementedError(
-            "RieszFractionalLaplacian supports scalar fields only"
-        )
+        raise NotImplementedError(f"{name} supports scalar fields only")
     mesh = space.mesh()
     cell_name = mesh.ufl_cell().cellname
     supported_cell = (mesh.geometric_dimension, cell_name) in {
@@ -205,21 +239,19 @@ def RieszFractionalLaplacian(
     }
     if not supported_cell:
         raise NotImplementedError(
-            "RieszFractionalLaplacian supports affine 2D triangle and "
+            f"{name} supports affine 2D triangle and "
             f"3D tetrahedral meshes only; this mesh has {cell_name} cells in "
             f"{mesh.geometric_dimension}D"
         )
     element = space.ufl_element()
     if element.family() != "Lagrange" or element.degree() not in {1, 2}:
-        raise NotImplementedError(
-            "RieszFractionalLaplacian supports continuous Lagrange degree 1 or 2"
-        )
+        raise NotImplementedError(f"{name} supports continuous Lagrange degree 1 or 2")
     require_real_float64_petsc()
     hold_petsc_world_communicator(space.mesh().comm)
     boundary_conditions = validate_exterior_bcs(
         space,
         bcs,
-        required=order >= 0.5,
+        required=order >= 0.5 and not regional,
         operator_name="the zero-exterior Riesz realization",
     )
     coordinate_element = mesh.coordinates.function_space().ufl_element()
@@ -230,15 +262,13 @@ def RieszFractionalLaplacian(
         else (coordinate_degree,)
     )
     if any(degree != 1 for degree in degree_values):
-        raise NotImplementedError(
-            "RieszFractionalLaplacian requires degree-1 affine mesh coordinates"
-        )
+        raise NotImplementedError(f"{name} requires degree-1 affine mesh coordinates")
     # Firedrake stores periodic coordinates discontinuously, and the source
     # geometry below indexes them with the continuous vertex numbering.
     if coordinate_element.family() != "Lagrange":
         raise ValueError(
-            "RieszFractionalLaplacian requires continuous mesh coordinates; "
-            "periodic meshes cannot define a zero exterior"
+            f"{name} requires continuous mesh coordinates; "
+            "periodic meshes are unsupported"
         )
     if mesh.comm.size != 1 and assembly == "dense":
         raise NotImplementedError(
@@ -253,7 +283,7 @@ def RieszFractionalLaplacian(
         operator_data=ExternalOperatorData(
             order=order,
             order_operand=s,
-            extension=extension,
+            realization=realization,
             source_evaluation=source_evaluation,
             source_quadrature_degree=source_quadrature_degree,
             target_quadrature_degree=target_quadrature_degree,
@@ -266,4 +296,119 @@ def RieszFractionalLaplacian(
             mass_solver_parameters=mass_parameters,
             manager=None,
         ),
+    )
+
+
+def RegionalFractionalLaplacian(
+    u: Any,
+    s: Any,
+    *,
+    source_evaluation: str = "hybrid",
+    source_quadrature_degree: int = 6,
+    target_quadrature_degree: int = 6,
+    target_quadrature_rule: str = "boundary",
+    assembly: str = "matfree",
+    compression_tolerance: float = 1.0e-6,
+    admissibility: float = 1.0,
+    leaf_size: int = 16,
+    bcs: Any = None,
+    mass_solver_parameters: Any = None,
+) -> Any:
+    r"""Return the regional fractional Laplacian of ``u`` on its domain.
+
+    The operator integrates the Riesz kernel over the domain only
+    (:ref:`regional-laplacian`):
+
+    .. math::
+
+        L_{\Omega,s} u(x) = C_{d,s}\,\operatorname{PV}\int_\Omega
+        \frac{u(x)-u(y)}{|x-y|^{d+2s}}\,dy .
+
+    Without ``bcs``, the operator is the natural Neumann realization: the
+    Galerkin form of the energy
+    :math:`a_s(u,v)=\tfrac{C_{d,s}}{2}\int_\Omega\int_\Omega
+    (u(x)-u(y))(v(x)-v(y))|x-y|^{-d-2s}\,dx\,dy` on the whole space of
+    ``u``. With ``bcs``, it acts on functions of zero trace. Two points
+    interact through their straight-line distance, also across a wall of a
+    nonconvex domain.
+
+    Parameters
+    ----------
+    u : firedrake.Function
+        The field. Its space is scalar ``CG`` of degree 1 or 2 on affine
+        triangles or affine tetrahedra.
+    s : float or firedrake.Constant
+        The order :math:`s`, with :math:`0 < s < 1`. The operator reads the
+        value at construction.
+    source_evaluation : {'hybrid', 'endpoint'}, default 'hybrid'
+        How the operator integrates over each source cell. ``'hybrid'`` uses
+        Gauss quadrature for well-separated cells and analytic formulas for
+        near cells. ``'endpoint'`` uses the analytic formulas for every pair.
+    source_quadrature_degree : int, default 6
+        The degree of the Gauss rule on a source cell under ``'hybrid'``.
+        ``'endpoint'`` ignores it.
+    target_quadrature_degree : int, default 6
+        The degree of the rule on a target cell.
+    target_quadrature_rule : {'boundary', 'ordinary'}, default 'boundary'
+        ``'boundary'`` selects Gauss-Jacobi rules on centroid-to-facet sectors
+        that fit the singularity at the facets. ``'ordinary'`` selects a Duffy
+        tensor-Gauss rule.
+    assembly : {'matfree', 'dense', 'hmatrix'}, default 'matfree'
+        The backend (:ref:`riesz-backends`). ``'matfree'`` stores no matrix
+        and evaluates the kernel at every application. ``'dense'`` assembles
+        the full matrix and runs on one MPI rank only. ``'hmatrix'`` stores
+        near blocks densely and compresses far blocks to low ACA rank. On
+        several MPI ranks it keeps the geometry of every cell on every rank.
+    compression_tolerance : float, default 1e-6
+        The tolerance of the adaptive cross approximation of ``'hmatrix'``, in
+        the open interval :math:`(0, 1)`.
+    admissibility : float, default 1.0
+        The parameter of the separation test, finite and positive. The test
+        splits cell pairs into near and well-separated pairs for
+        ``'hybrid'``, and cluster pairs into near and far blocks for
+        ``'hmatrix'``.
+    leaf_size : int, default 16
+        The size at which ``'hmatrix'`` stops the subdivision of a cluster.
+    bcs : firedrake.DirichletBC or sequence of firedrake.DirichletBC, optional
+        Homogeneous Dirichlet conditions on the space of ``u`` that together
+        cover the whole boundary. ``None`` selects the Neumann realization.
+    mass_solver_parameters : mapping, optional
+        PETSc options for the mass solve of each application. The default is
+        ``{"ksp_type": "cg", "ksp_rtol": 1e-12, "ksp_atol": 1e-15,
+        "pc_type": "jacobi"}``.
+
+    Returns
+    -------
+    ~yonderdrake.riesz._external.RieszExternalOperator
+        A UFL operator with the shape of ``u``, for use in a residual.
+        Assembly of the operator alone returns a
+        :class:`firedrake.function.Function`.
+
+    Raises
+    ------
+    TypeError, ValueError, NotImplementedError
+        As for :func:`~yonderdrake.RieszFractionalLaplacian`, except that no
+        order requires ``bcs``.
+
+    Notes
+    -----
+    The operator is symmetric, with constants in its kernel, so the mean of an
+    unforced solution is conserved exactly. A steady Neumann problem needs a
+    source of zero mean and the constant nullspace in the solver; a time step
+    with the mass matrix needs neither.
+    """
+    return _build_operator(
+        u,
+        s,
+        realization="regional",
+        source_evaluation=source_evaluation,
+        source_quadrature_degree=source_quadrature_degree,
+        target_quadrature_degree=target_quadrature_degree,
+        target_quadrature_rule=target_quadrature_rule,
+        assembly=assembly,
+        compression_tolerance=compression_tolerance,
+        admissibility=admissibility,
+        leaf_size=leaf_size,
+        bcs=bcs,
+        mass_solver_parameters=mass_solver_parameters,
     )

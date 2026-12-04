@@ -31,8 +31,8 @@ These lines are from `demos/fractional_time/caputo_relaxation.py`. The
   representations with $O(m)$ storage (static memory,
   [Gutleb and Carrillo (2023)](https://doi.org/10.1016/j.jcp.2023.112522)).
 - Single-exponential memory, including the Caputo-Fabrizio operator.
-- Spectral (Dirichlet or Neumann), zero-exterior Riesz, and periodic Fourier
-  fractional Laplacians of order $0<s<1$.
+- Spectral (Dirichlet or Neumann), zero-exterior Riesz, regional (Neumann or
+  Dirichlet), and periodic Fourier fractional Laplacians of order $0<s<1$.
 - Caputo-Wismer waves with power-law attenuation in 2D and 3D. The model has
   heterogeneous density, volume and boundary sources, impedance boundaries, a
   perfectly matched layer, sensor arrays, exact adjoints, time reversal, and
@@ -62,8 +62,8 @@ Each guide covers one capability and shows a runnable demo.
   fractional time derivatives.
 - {doc}`examples/exponential-memory`: single-exponential and Caputo-Fabrizio
   memory.
-- {doc}`examples/spatial-operators`: spectral, Riesz, and periodic fractional
-  Laplacians.
+- {doc}`examples/spatial-operators`: spectral, Riesz, regional, and periodic
+  fractional Laplacians.
 - {doc}`examples/refining`, {doc}`examples/solvers-and-mpi`,
   {doc}`examples/checkpointing`, and {doc}`examples/irksome`: workflows.
 - {doc}`examples/caputo-wismer-imaging`: fractionally damped waves and imaging.
@@ -74,8 +74,9 @@ Each guide covers one capability and shows a runnable demo.
 - {doc}`methods`: which method to use, with its primary source.
 - {doc}`theory/time-memory`: time derivatives, memory representations, and
   time stepping.
-- {doc}`theory/spectral-laplacian`, {doc}`theory/riesz-laplacian`, and
-  {doc}`theory/periodic-laplacian`: the three fractional Laplacians.
+- {doc}`theory/spectral-laplacian`, {doc}`theory/riesz-laplacian`,
+  {doc}`theory/regional-laplacian`, and {doc}`theory/periodic-laplacian`: the
+  four fractional Laplacians.
 - {doc}`theory/conventions`: notation and normalizations.
 - {doc}`references`: the complete bibliography.
 
@@ -110,6 +111,7 @@ theory/time-memory
 examples/spatial-operators
 theory/spectral-laplacian
 theory/riesz-laplacian
+theory/regional-laplacian
 theory/periodic-laplacian
 ```
 

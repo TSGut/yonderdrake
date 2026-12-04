@@ -30,6 +30,7 @@ EXPECTED_PUBLIC = {
     "Oscillator",
     "PeriodicFractionalLaplacian",
     "Recurrence",
+    "RegionalFractionalLaplacian",
     "RiemannLiouvilleDerivative",
     "RieszFractionalLaplacian",
     "SineDiffusive",

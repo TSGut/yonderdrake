@@ -502,3 +502,234 @@ def support_triangle_polar_oracle(
         mp.quad(integrand, [a, b]) for a, b in zip(cuts[:-1], cuts[1:], strict=True)
     )
     return -riesz_normalization(2, order, dps=dps) * integral
+
+
+def _graded_triangle_rule(
+    vertices: np.ndarray,
+    points: int,
+    grading: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return a rule on a triangle graded toward its edges and vertices.
+
+    Each centroid-to-edge sector maps ``(u, v)`` in the unit square to the
+    point at relative distance ``rho = u^grading`` from the edge and at the
+    edge parameter ``tau = v^3 (10 - 15 v + 6 v^2)``, whose derivative
+    vanishes to second order at both ends. Both maps are polynomial, so
+    Gauss-Legendre in ``u`` and ``v`` stays exact for polynomials of
+    moderate degree and resolves the ``dist^a`` cusps of the energy
+    integrand at the edges and vertices.
+    """
+    nodes, weights = np.polynomial.legendre.leggauss(points)
+    nodes = 0.5 * (nodes + 1.0)
+    weights = 0.5 * weights
+    rho = nodes**grading
+    rho_weight = weights * grading * nodes ** (grading - 1)
+    tau = nodes**3 * (10.0 - 15.0 * nodes + 6.0 * nodes**2)
+    tau_weight = weights * 30.0 * nodes**2 * (1.0 - nodes) ** 2
+    centroid = vertices.mean(axis=0)
+    rule_points = []
+    rule_weights = []
+    for opposite in range(3):
+        start = vertices[(opposite + 1) % 3]
+        end = vertices[(opposite + 2) % 3]
+        edge = end - start
+        offset = centroid - start
+        twice_area = abs(edge[0] * offset[1] - edge[1] * offset[0])
+        for r, rw in zip(rho, rho_weight, strict=True):
+            for t, tw in zip(tau, tau_weight, strict=True):
+                rule_points.append((1.0 - r) * (start + t * edge) + r * centroid)
+                rule_weights.append(rw * tw * twice_area * (1.0 - r))
+    return np.asarray(rule_points), np.asarray(rule_weights)
+
+
+def regional_energy_matrix_p1(
+    vertices: object,
+    cells: object,
+    order: float,
+    *,
+    outer_points: int = 16,
+    angular_points: int = 48,
+    grading: int = 3,
+) -> np.ndarray:
+    """Return the regional energy matrix of CG1 on a 2D mesh, independently.
+
+    ``a(phi_i, phi_j) = C/2 sum_(K, K') int_K int_K' (phi_i(x) - phi_i(y))
+    (phi_j(x) - phi_j(y)) |x - y|^(-2-2s) dy dx`` over ordered cell pairs.
+    For fixed ``x`` the inner integral is taken in polar coordinates around
+    ``x``: along each ray ``phi(x) - phi(y)`` is ``alpha - r beta``, and the
+    radial integrals of ``r^(k-1-2s)``, ``k = 0, 1, 2``, are exact. The angle
+    is integrated by Gauss-Legendre between the directions to the vertices
+    of ``K'``, and ``x`` by a rule graded toward the edges of ``K``. None of
+    this shares code with the operator.
+    """
+    points = np.asarray(vertices, dtype=np.float64)
+    cell_array = np.asarray(cells, dtype=np.int64)
+    s = float(order)
+    constant = float(riesz_normalization(2, s))
+    size = points.shape[0]
+    # Affine basis per cell: phi_local(x) = a + g . x.
+    bases = []
+    for cell in cell_array:
+        matrix = np.column_stack((np.ones(3), points[cell]))
+        coefficients = np.linalg.solve(matrix, np.eye(3))
+        bases.append((coefficients[0], coefficients[1:].T))
+    theta_nodes, theta_weights = np.polynomial.legendre.leggauss(angular_points)
+
+    def moments(r1: np.ndarray, r2: np.ndarray) -> tuple[np.ndarray, ...]:
+        def power(values: np.ndarray, exponent: float) -> np.ndarray:
+            safe = np.where(values > 0.0, values, 1.0)
+            return np.where(values > 0.0, safe**exponent, 0.0)
+
+        m2 = (power(r2, 2.0 - 2.0 * s) - power(r1, 2.0 - 2.0 * s)) / (2.0 - 2.0 * s)
+        if s == 0.5:
+            with np.errstate(divide="ignore"):
+                m1 = np.where(r1 > 0.0, np.log(r2 / np.where(r1 > 0, r1, 1.0)), 0.0)
+        else:
+            m1 = (power(r2, 1.0 - 2.0 * s) - power(r1, 1.0 - 2.0 * s)) / (1.0 - 2.0 * s)
+        with np.errstate(divide="ignore"):
+            m0 = np.where(
+                r1 > 0.0,
+                (np.where(r1 > 0, r1, 1.0) ** (-2.0 * s) - r2 ** (-2.0 * s))
+                / (2.0 * s),
+                0.0,
+            )
+        return m0, m1, m2
+
+    def ray_interval(
+        x: np.ndarray, directions: np.ndarray, triangle: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        lower = np.zeros(directions.shape[0])
+        upper = np.full(directions.shape[0], np.inf)
+        orientation = np.sign(
+            (triangle[1] - triangle[0])[0] * (triangle[2] - triangle[0])[1]
+            - (triangle[1] - triangle[0])[1] * (triangle[2] - triangle[0])[0]
+        )
+        for edge in range(3):
+            start = triangle[edge]
+            end = triangle[(edge + 1) % 3]
+            tangent = end - start
+            normal = orientation * np.array([tangent[1], -tangent[0]])
+            slack = float(normal @ (start - x))
+            rate = directions @ normal
+            with np.errstate(divide="ignore", invalid="ignore"):
+                bound = slack / rate
+            upper = np.where(rate > 0.0, np.minimum(upper, bound), upper)
+            lower = np.where(rate < 0.0, np.maximum(lower, bound), lower)
+        return lower, np.maximum(upper, lower)
+
+    result = np.zeros((size, size))
+    for target_index, target in enumerate(cell_array):
+        target_vertices = points[target]
+        outer, outer_weights = _graded_triangle_rule(
+            target_vertices, outer_points, grading
+        )
+        target_constant, target_gradient = bases[target_index]
+        for source_index, source in enumerate(cell_array):
+            source_vertices = points[source]
+            source_constant, source_gradient = bases[source_index]
+            dofs = sorted(set(target.tolist()) | set(source.tolist()))
+            position = {dof: index for index, dof in enumerate(dofs)}
+            block = np.zeros((len(dofs), len(dofs)))
+            target_map = np.zeros((len(dofs), 3))
+            source_map = np.zeros((len(dofs), 3))
+            for local, dof in enumerate(target):
+                target_map[position[int(dof)], local] = 1.0
+            for local, dof in enumerate(source):
+                source_map[position[int(dof)], local] = 1.0
+            source_gradients = source_map @ source_gradient
+            for x, weight in zip(outer, outer_weights, strict=True):
+                alpha = target_map @ (target_constant + target_gradient @ x)
+                alpha -= source_map @ (source_constant + source_gradient @ x)
+                relative = source_vertices - x
+                angles = np.arctan2(relative[:, 1], relative[:, 0])
+                if source_index == target_index:
+                    cuts = np.sort(angles)
+                    cuts = np.append(cuts, cuts[0] + 2.0 * np.pi)
+                else:
+                    reference = np.arctan2(*(relative.mean(axis=0)[::-1]))
+                    shifted = np.sort(
+                        (angles - reference + np.pi) % (2.0 * np.pi) - np.pi
+                    )
+                    cuts = shifted + reference
+                inner = np.zeros_like(block)
+                for left, right in zip(cuts[:-1], cuts[1:], strict=True):
+                    half = 0.5 * (right - left)
+                    theta = left + half * (theta_nodes + 1.0)
+                    angle_weights = half * theta_weights
+                    directions = np.column_stack((np.cos(theta), np.sin(theta)))
+                    r1, r2 = ray_interval(x, directions, source_vertices)
+                    m0, m1, m2 = moments(r1, r2)
+                    beta = source_gradients @ directions.T
+                    inner += np.outer(alpha, alpha) * float(angle_weights @ m0)
+                    cross = beta @ (angle_weights * m1)
+                    inner -= np.outer(alpha, cross) + np.outer(cross, alpha)
+                    inner += (beta * (angle_weights * m2)) @ beta.T
+                block += weight * inner
+            result[np.ix_(dofs, dofs)] += 0.5 * constant * block
+    return result
+
+
+def regional_polar_oracle(
+    polygon: object,
+    gradient: object,
+    hessian: object,
+    point: object,
+    order: float,
+    *,
+    dps: int = 30,
+) -> float:
+    """Return ``L_Omega u(x)`` for a quadratic ``u`` on a convex polygon.
+
+    With ``u(x) - u(y) = -g . (y - x) - (y - x) . H (y - x) / 2`` and polar
+    coordinates around the interior point ``x``, the principal value is
+    ``C int [-g . w R^(1-2s)/(1-2s) - w.H.w R^(2-2s)/(2(2-2s))] d theta``,
+    ``R(theta)`` the distance to the boundary along the ray (``log R`` for
+    the first term at ``s = 1/2``). The divergent parts of the first term
+    integrate ``w`` over the full circle and cancel.
+    """
+    mp.mp.dps = dps
+    vertices = [[mp.mpf(float(v)) for v in vertex] for vertex in np.asarray(polygon)]
+    g = [mp.mpf(float(v)) for v in np.asarray(gradient)]
+    h = [[mp.mpf(float(v)) for v in row] for row in np.asarray(hessian)]
+    x = [mp.mpf(float(v)) for v in np.asarray(point)]
+    s = mp.mpf(order)
+    count = len(vertices)
+
+    def distance(theta: mp.mpf) -> mp.mpf:
+        direction = (mp.cos(theta), mp.sin(theta))
+        best = mp.inf
+        for index in range(count):
+            a = vertices[index]
+            b = vertices[(index + 1) % count]
+            edge = (b[0] - a[0], b[1] - a[1])
+            denominator = direction[0] * edge[1] - direction[1] * edge[0]
+            if denominator == 0:
+                continue
+            offset = (a[0] - x[0], a[1] - x[1])
+            r = (offset[0] * edge[1] - offset[1] * edge[0]) / denominator
+            t = (offset[0] * direction[1] - offset[1] * direction[0]) / denominator
+            if r > 0 and -(mp.mpf(10) ** (-dps + 5)) <= t <= 1 + mp.mpf(10) ** (
+                -dps + 5
+            ):
+                best = min(best, r)
+        return best
+
+    def integrand(theta: mp.mpf) -> mp.mpf:
+        c, d = mp.cos(theta), mp.sin(theta)
+        radius = distance(theta)
+        linear = g[0] * c + g[1] * d
+        quadratic = c * (h[0][0] * c + h[0][1] * d) + d * (h[1][0] * c + h[1][1] * d)
+        if s == mp.mpf(1) / 2:
+            first = mp.log(radius)
+        else:
+            first = radius ** (1 - 2 * s) / (1 - 2 * s)
+        return -linear * first - quadratic * radius ** (2 - 2 * s) / (2 * (2 - 2 * s))
+
+    cuts = sorted(
+        float(mp.atan2(vertex[1] - x[1], vertex[0] - x[0])) for vertex in vertices
+    )
+    cuts = [mp.mpf(cut) for cut in cuts] + [mp.mpf(cuts[0]) + 2 * mp.pi]
+    total = mp.mpf(0)
+    for left, right in zip(cuts[:-1], cuts[1:], strict=True):
+        total += mp.quad(integrand, [left, right])
+    return float(riesz_normalization(2, order, dps=dps) * total)

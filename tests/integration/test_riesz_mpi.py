@@ -277,3 +277,106 @@ def test_exterior_bcs_validate_collectively_four_ranks() -> None:
         RieszFractionalLaplacian(u, 0.7, **options)
     # Below s = 1/2 the trace is free and no condition is needed.
     assert fd.norm(fd.assemble(RieszFractionalLaplacian(u, 0.3, **options))) > 0.0
+
+
+@pytest.mark.parallel(nprocs=2)
+@pytest.mark.verification
+def test_distributed_regional_two_ranks() -> None:
+    from yonderdrake import RegionalFractionalLaplacian
+
+    mesh = fd.UnitSquareMesh(3, 3)
+    assert mesh.comm.size == 2
+    space = fd.FunctionSpace(mesh, "CG", 1)
+    x, y = fd.SpatialCoordinate(mesh)
+    u = fd.Function(space).interpolate(0.2 + x * (1.0 - y))
+    operator = RegionalFractionalLaplacian(
+        u,
+        0.7,
+        assembly="matfree",
+        source_quadrature_degree=8,
+        target_quadrature_degree=3,
+    )
+    test = fd.TestFunction(space)
+    distributed_weak = fd.assemble(fd.inner(fd.assemble(operator), test) * fd.dx)
+    manager = operator.operator_data["manager"]
+    with u.dat.vec_ro as vector:
+        start, end = vector.getOwnershipRange()
+        local_values = np.asarray(vector.array_r).copy()
+    coefficients = np.empty(space.dim())
+    for part_start, part_end, values in mesh.comm.allgather((start, end, local_values)):
+        coefficients[part_start:part_end] = values
+    # The serial reference: C = S - diag(S 1) from the gathered backend.
+    backend = manager.backend
+    ones = np.ones(space.dim())
+    cells = range(len(backend.mesh_data.cell_dofs))
+    row_sums = 0.5 * (
+        backend.apply_owned(ones, cells) + backend.apply_transpose_owned(ones, cells)
+    )
+    serial_reference = (
+        0.5
+        * (
+            backend.apply_owned(coefficients, cells)
+            + backend.apply_transpose_owned(coefficients, cells)
+        )
+        - row_sums * coefficients
+    )
+    with distributed_weak.dat.vec_ro as vector:
+        local_start, local_end = vector.getOwnershipRange()
+        np.testing.assert_allclose(
+            vector.array_r,
+            serial_reference[local_start:local_end],
+            rtol=3.0e-11,
+            atol=3.0e-12,
+        )
+    constant = fd.assemble(
+        fd.inner(
+            fd.assemble(
+                RegionalFractionalLaplacian(
+                    fd.Function(space).assign(1.0),
+                    0.7,
+                    target_quadrature_degree=3,
+                )
+            ),
+            test,
+        )
+        * fd.dx
+    )
+    with constant.dat.vec_ro as vector:
+        assert mesh.comm.allreduce(np.abs(vector.array_r).max(), op=MPI.MAX) < 1e-14
+    hierarchical = RegionalFractionalLaplacian(
+        u,
+        0.7,
+        assembly="hmatrix",
+        source_quadrature_degree=8,
+        target_quadrature_degree=3,
+        compression_tolerance=1.0e-9,
+        leaf_size=2,
+    )
+    hierarchical_weak = fd.assemble(fd.inner(fd.assemble(hierarchical), test) * fd.dx)
+    assert hierarchical.diagnostics()["distribution"] == "rank_block"
+    assert hierarchical.diagnostics()["admissible_blocks"] > 0
+    with hierarchical_weak.dat.vec_ro as vector:
+        local_start, local_end = vector.getOwnershipRange()
+        np.testing.assert_allclose(
+            vector.array_r,
+            serial_reference[local_start:local_end],
+            rtol=0.0,
+            atol=2.0e-7 * np.abs(serial_reference).max(),
+        )
+    hierarchical_constant = fd.assemble(
+        fd.inner(
+            fd.assemble(
+                RegionalFractionalLaplacian(
+                    fd.Function(space).assign(1.0),
+                    0.7,
+                    assembly="hmatrix",
+                    target_quadrature_degree=3,
+                    leaf_size=2,
+                )
+            ),
+            test,
+        )
+        * fd.dx
+    )
+    with hierarchical_constant.dat.vec_ro as vector:
+        assert mesh.comm.allreduce(np.abs(vector.array_r).max(), op=MPI.MAX) < 1e-14

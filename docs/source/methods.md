@@ -45,7 +45,7 @@ every cell.
 
 ## Spatial operators
 
-The three spatial operators solve three different problems. The model fixes
+The four spatial operators solve four different problems. The model fixes
 which one applies. See
 {ref}`choosing a spatial operator <spectral-vs-riesz>`.
 
@@ -67,6 +67,7 @@ which one applies. See
 | Exponential memory | `ExponentialMemory` | One-timescale exponential convolution | Direct fading-memory operator | Standard one-state realization |
 | Spectral fractional Laplacian | `SpectralFractionalLaplacian` | Power of the homogeneous-Dirichlet or natural-Neumann Laplacian | Spectral realization | [Bonito and Pasciak (2015)](https://doi.org/10.1090/S0025-5718-2015-02937-8) |
 | Riesz fractional Laplacian | `RieszFractionalLaplacian` | Whole-space integral on the zero extension | Integral realization | [Acosta and Borthagaray (2017)](https://doi.org/10.1137/15M1033952) |
+| Regional fractional Laplacian | `RegionalFractionalLaplacian` | Integral over the domain only; natural Neumann or zero-trace realization | Integral realization | [Fall (2020)](https://arxiv.org/abs/2007.04808) |
 | Periodic fractional Laplacian | `PeriodicFractionalLaplacian` | Fourier multiplier on a uniform periodic cell | Periodic realization | Standard Fourier-series multiplier |
 
 (convenience-constructors)=

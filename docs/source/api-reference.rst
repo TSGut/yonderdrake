@@ -140,6 +140,8 @@ Spatial operators
 
 .. autofunction:: yonderdrake.RieszFractionalLaplacian
 
+.. autofunction:: yonderdrake.RegionalFractionalLaplacian
+
 .. autofunction:: yonderdrake.PeriodicFractionalLaplacian
 
 .. _spatial-operator-objects:

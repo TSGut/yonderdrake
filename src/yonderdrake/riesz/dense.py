@@ -16,6 +16,7 @@ from yonderdrake.riesz.geometry import (
     TriangleGeometry,
 )
 from yonderdrake.riesz.outer_quadrature import SimplexQuadrature
+from yonderdrake.riesz.regional import constant_source_weights, target_points
 from yonderdrake.riesz.source_evaluation import (
     PreparedSourcePiece,
     SourceActionEvaluator,
@@ -27,6 +28,22 @@ from yonderdrake.riesz.triangle_action import (
     SimplexPiece,
     SimplexPolynomial,
 )
+
+
+def mesh_regional_weights(
+    mesh_data: RieszMeshData,
+    quadrature: SimplexQuadrature,
+    source_action: SourceActionEvaluator,
+    admissibility: float,
+) -> dict[int, np.ndarray]:
+    """Return ``(-Delta)^s 1_Omega`` at the target points of every cell."""
+    return constant_source_weights(
+        mesh_data.geometries,
+        target_points(mesh_data.geometries, mesh_data.exterior_facets, quadrature),
+        range(len(mesh_data.geometries)),
+        source_action,
+        admissibility,
+    )
 
 
 def local_polynomial_basis(
@@ -273,6 +290,7 @@ class GalerkinEntryEvaluator:
         admissibility: float = 1.0,
         pair_admissible: bool | None = None,
         source_action: SourceActionEvaluator | None = None,
+        regional_weights: dict[int, np.ndarray] | None = None,
     ) -> None:
         self.mesh_data = mesh_data
         self.order = order
@@ -291,6 +309,7 @@ class GalerkinEntryEvaluator:
             admissibility=admissibility,
             pair_admissible=pair_admissible,
             source_action=source_action,
+            regional_weights=regional_weights,
         )
         self.source_action = self._assembler.source_action
 
@@ -428,10 +447,16 @@ class CellPairAssembler:
         admissibility: float = 1.0,
         pair_admissible: bool | None = None,
         source_action: SourceActionEvaluator | None = None,
+        regional_weights: dict[int, np.ndarray] | None = None,
     ) -> None:
         self.mesh_data = mesh_data
         self.admissibility = admissibility
         self.pair_admissible = pair_admissible
+        # With the regional realization, ``(-Delta)^s 1_Omega`` at the target
+        # points of each cell: the coincident pair of a cell subtracts
+        # ``phi_j(x) w(x)`` from the action of its basis function ``j``
+        # before the target integration (see yonderdrake.riesz.regional).
+        self.regional_weights = regional_weights
         dimension = int(mesh_data.dof_coordinates.shape[1])
         if quadrature.dimension != dimension:
             raise ValueError("quadrature dimension must match the Riesz mesh")
@@ -464,12 +489,10 @@ class CellPairAssembler:
             rule.barycentric @ geometry.vertices
             for rule, geometry in zip(cell_rules, mesh_data.geometries, strict=True)
         )
-        self._weighted_basis = tuple(
+        self._basis_values = tuple(
             np.array(
                 [
-                    geometry.reference_jacobian
-                    * rule.weights
-                    * np.fromiter(
+                    np.fromiter(
                         (polynomial(point) for point in points),
                         dtype=np.float64,
                         count=points.shape[0],
@@ -477,11 +500,18 @@ class CellPairAssembler:
                     for polynomial in basis
                 ]
             )
-            for rule, geometry, basis, points in zip(
-                cell_rules,
-                mesh_data.geometries,
+            for basis, points in zip(
                 mesh_data.local_basis,
                 self._target_points,
+                strict=True,
+            )
+        )
+        self._weighted_basis = tuple(
+            geometry.reference_jacobian * rule.weights * values
+            for rule, geometry, values in zip(
+                cell_rules,
+                mesh_data.geometries,
+                self._basis_values,
                 strict=True,
             )
         )
@@ -566,6 +596,7 @@ class CellPairAssembler:
                 (rows, column_array, np.zeros((rows.size, 0))) for rows in rows_list
             ]
         points = np.concatenate([self._target_points[cell] for cell in target_cells])
+        batch_position = {cell: index for index, cell in enumerate(target_cells)}
         actions = np.empty((column_array.size, total), dtype=np.float64)
         piece_offset = 0
         for source_cell, selected in selection:
@@ -606,6 +637,13 @@ class CellPairAssembler:
                     tuple(prepared[local] for _, local in selected),
                     points[quadrature_mask],
                 )
+            if self.regional_weights is not None and source_cell in batch_position:
+                index = batch_position[source_cell]
+                locals_ = [local for _, local in selected]
+                block[:, offsets[index] : offsets[index + 1]] -= (
+                    self._basis_values[source_cell][locals_]
+                    * self.regional_weights[source_cell][None, :]
+                )
             piece_offset += count
         return [
             (
@@ -632,8 +670,10 @@ class DenseRieszBackend:
         source_evaluation: SourceEvaluation = "endpoint",
         source_quadrature_degree: int = 4,
         admissibility: float = 1.0,
+        regional: bool = False,
     ) -> None:
         self.mesh_data = mesh_data
+        self.regional = regional
         self.order = order
         self.quadrature = quadrature
         self.source_evaluation = source_evaluation
@@ -650,13 +690,28 @@ class DenseRieszBackend:
         if self.matrix is not None:
             return self.matrix
         started = perf_counter()
+        source_action = SourceActionEvaluator(
+            int(self.mesh_data.dof_coordinates.shape[1]),
+            self.order,
+            self.source_evaluation,
+            self.source_quadrature_degree,
+        )
         assembler = CellPairAssembler(
             self.mesh_data,
             self.order,
             self.quadrature,
-            source_evaluation=self.source_evaluation,
-            source_quadrature_degree=self.source_quadrature_degree,
             admissibility=self.admissibility,
+            source_action=source_action,
+            regional_weights=(
+                mesh_regional_weights(
+                    self.mesh_data,
+                    self.quadrature,
+                    source_action,
+                    self.admissibility,
+                )
+                if self.regional
+                else None
+            ),
         )
         matrix = np.zeros((self.mesh_data.dimension, self.mesh_data.dimension))
         all_cells = range(len(self.mesh_data.cell_dofs))

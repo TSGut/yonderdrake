@@ -15,6 +15,7 @@ from yonderdrake.riesz.dense import (
     CellPairAssembler,
     GalerkinEntryEvaluator,
     RieszMeshData,
+    mesh_regional_weights,
 )
 from yonderdrake.riesz.outer_quadrature import SimplexQuadrature
 from yonderdrake.riesz.source_evaluation import (
@@ -336,8 +337,10 @@ class HierarchicalRieszBackend:
         compression_tolerance: float = 1.0e-6,
         admissibility: float = 1.0,
         leaf_size: int = 16,
+        regional: bool = False,
     ) -> None:
         self.mesh_data = mesh_data
+        self.regional = regional
         self.order = order
         self.quadrature = quadrature
         self.source_evaluation = source_evaluation
@@ -390,6 +393,18 @@ class HierarchicalRieszBackend:
             self.source_evaluation,
             self.source_quadrature_degree,
         )
+        # The regional term couples only DOFs of one cell, whose supports
+        # overlap, so it falls in near blocks; far samples carry it too.
+        regional_weights = (
+            mesh_regional_weights(
+                self.mesh_data,
+                self.quadrature,
+                source_action,
+                self.admissibility,
+            )
+            if self.regional
+            else None
+        )
         # Cluster admissibility bounds DOF boxes, not the cells that make up
         # each support, so far blocks still route every cell pair by the
         # same per-cell test the dense and matrix-free backends use.
@@ -401,6 +416,7 @@ class HierarchicalRieszBackend:
             admissibility=self.admissibility,
             pair_admissible=None,
             source_action=source_action,
+            regional_weights=regional_weights,
         )
         blocks: list[DenseBlock | LowRankBlock] = []
         # Near leaves are recorded first and filled in one cell-pair sweep
@@ -476,6 +492,7 @@ class HierarchicalRieszBackend:
                 self.quadrature,
                 pair_admissible=False,
                 source_action=source_action,
+                regional_weights=regional_weights,
             ),
             [(rows, columns) for _, rows, columns in near_leaves],
         )
