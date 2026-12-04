@@ -53,7 +53,9 @@ def test_source_modes_agree_on_well_separated_pairs(
 ) -> None:
     # The Gauss route samples the plain kernel; the endpoint route is the
     # boundary reduction (edge integrals in 2D, Appell face moments in 3D).
-    # Measured agreement is 2e-10 in 2D and 2e-9 in 3D at degree 8.
+    # For a distant target the face moments cancel, and in 3D at s = 0.1 the
+    # endpoint route amplifies the error of the Appell values (tolerance
+    # 2e-13) about 3e4-fold: measured 2e-9 on macOS and 2e-8 on Linux.
     if dimension == 2:
         piece = source_piece()
         targets = np.array([[4.0, 3.0], [5.0, -2.0]])
@@ -75,7 +77,7 @@ def test_source_modes_agree_on_well_separated_pairs(
         coincident=False,
     )
     assert np.all(np.abs(expected) > 1.0e-7)
-    np.testing.assert_allclose(sampled, expected, rtol=8.0e-9, atol=0.0)
+    np.testing.assert_allclose(sampled, expected, rtol=5.0e-8, atol=0.0)
     assert hybrid.quadrature_evaluations == 1
     assert hybrid.endpoint_evaluations == 0
     assert endpoint.quadrature_evaluations == 0

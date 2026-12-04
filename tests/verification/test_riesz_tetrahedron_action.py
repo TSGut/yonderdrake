@@ -603,12 +603,14 @@ def test_tetrahedron_action_on_the_lines_of_its_edges(order: float) -> None:
         )
         for point in points
     ]
-    np.testing.assert_allclose(batch, expected, rtol=1.0e-10, atol=0.0)
+    # The face sum amplifies the error of the Appell values (tolerance
+    # 2e-13) about 1e3-fold here: measured 3e-11 on macOS and 4e-10 on Linux.
+    np.testing.assert_allclose(batch, expected, rtol=1.0e-9, atol=0.0)
     scalar = [
         tetrahedron_action(geometry, _TILTED_POLYNOMIAL, point, order)
         for point in points
     ]
-    np.testing.assert_allclose(scalar, expected, rtol=1.0e-10, atol=0.0)
+    np.testing.assert_allclose(scalar, expected, rtol=1.0e-9, atol=0.0)
 
 
 def _support_targets() -> dict[str, tuple[np.ndarray, list[np.ndarray]]]:
