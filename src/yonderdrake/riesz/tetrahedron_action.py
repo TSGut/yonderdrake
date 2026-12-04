@@ -946,6 +946,59 @@ def _tetrahedron_piece_action_many_unchecked(
     return riesz_normalization(3, order) * result
 
 
+def _tetrahedron_actions_many_unchecked(
+    geometry: TetrahedronGeometry,
+    polynomials: tuple[AffinePolynomial | QuadraticPolynomial, ...],
+    points: np.ndarray,
+    order: float,
+    *,
+    edge_evaluation: _EdgeEvaluation = "appell",
+) -> np.ndarray:
+    """Evaluate several polynomials on one tetrahedron, one row each.
+
+    For affine polynomials the face moments depend on the tetrahedron and
+    the targets only, and the action is linear in the polynomial, so they
+    are computed once. A quadratic needs its own Hessian moments and is
+    evaluated alone.
+    """
+    if any(isinstance(polynomial, QuadraticPolynomial) for polynomial in polynomials):
+        return np.array(
+            [
+                _tetrahedron_piece_action_many_unchecked(
+                    SimplexPiece(geometry, polynomial),
+                    points,
+                    order,
+                    edge_evaluation=edge_evaluation,
+                )
+                for polynomial in polynomials
+            ]
+        )
+    constants = np.array([polynomial.constant for polynomial in polynomials])
+    gradients = np.array([polynomial.gradient for polynomial in polynomials])
+    values_at_points = constants[:, None] + gradients @ points.T
+    beta = 1.0 + 2.0 * order
+    low_exponent = 0.5 * beta
+    high_exponent = 0.5 * (3.0 + 2.0 * order)
+    high_boundary = np.zeros(points.shape[0], dtype=np.float64)
+    gradient_boundary = np.zeros((len(polynomials), points.shape[0]))
+    for face, normal in zip(geometry.faces, geometry.face_normals, strict=True):
+        signed_distances = (face[0] - points) @ normal
+        low, high, _ = _face_moments_many(
+            face,
+            normal,
+            points,
+            low_exponent,
+            high_exponent,
+            None,
+            edge_evaluation=edge_evaluation,
+        )
+        high_boundary += signed_distances * high
+        gradient_boundary += (gradients @ normal)[:, None] * low[None, :]
+    result = values_at_points * high_boundary[None, :] / (2.0 * order)
+    result += gradient_boundary / beta
+    return riesz_normalization(3, order) * result
+
+
 def _tetrahedron_piece_action(
     piece: SimplexPiece,
     point: np.ndarray,

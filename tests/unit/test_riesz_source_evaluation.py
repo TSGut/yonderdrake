@@ -14,7 +14,16 @@ from yonderdrake.riesz.source_evaluation import (
     SourceActionEvaluator,
     SourceEvaluation,
 )
-from yonderdrake.riesz.triangle_action import AffinePolynomial, SimplexPiece
+from yonderdrake.riesz.tetrahedron_action import (
+    _tetrahedron_actions_many_unchecked,
+    _tetrahedron_piece_action_many_unchecked,
+)
+from yonderdrake.riesz.triangle_action import (
+    AffinePolynomial,
+    QuadraticPolynomial,
+    SimplexPiece,
+    _triangle_boundary_actions_many,
+)
 
 
 def source_piece() -> SimplexPiece:
@@ -129,18 +138,19 @@ def test_three_dimensional_boundary_route_follows_source_evaluation(
     calls: list[str] = []
 
     def fake_action(
-        piece: SimplexPiece,
+        geometry: object,
+        polynomials: tuple[object, ...],
         points: np.ndarray,
         order: float,
         *,
         edge_evaluation: str = "appell",
     ) -> np.ndarray:
-        del piece, order
+        del geometry, order
         calls.append(edge_evaluation)
-        return np.zeros(points.shape[0])
+        return np.zeros((len(polynomials), points.shape[0]))
 
     monkeypatch.setattr(
-        "yonderdrake.riesz.tetrahedron_action._tetrahedron_piece_action_many_unchecked",
+        "yonderdrake.riesz.tetrahedron_action._tetrahedron_actions_many_unchecked",
         fake_action,
     )
     evaluator = SourceActionEvaluator(3, 0.4, mode, 8)
@@ -222,3 +232,57 @@ def test_hybrid_preserves_dense_and_matrix_free_agreement() -> None:
         source_quadrature_degree=8,
     ).apply(coefficients)
     np.testing.assert_allclose(matrix_free, dense, rtol=3.0e-12, atol=3.0e-12)
+
+
+@pytest.mark.unit
+def test_shared_gauss_kernel_matches_one_source_at_a_time() -> None:
+    geometry = TriangleGeometry.from_vertices([[0.0, 0.0], [1.0, 0.1], [0.2, 0.9]])
+    evaluator = SourceActionEvaluator(2, 0.6, "hybrid", 6)
+    sources = tuple(
+        evaluator.prepare(
+            SimplexPiece(
+                geometry,
+                QuadraticPolynomial(value, np.array([0.3, -value]), np.zeros((2, 2))),
+            )
+        )
+        for value in (1.0, -0.4, 2.5)
+    )
+    targets = np.array([[3.0, 2.0], [-1.5, 0.4], [0.5, 4.0]])
+    shared = evaluator.quadrature_action_each(sources, targets)
+    separate = np.vstack(
+        [evaluator.quadrature_action_each((source,), targets) for source in sources]
+    )
+    np.testing.assert_allclose(shared, separate, rtol=1.0e-14, atol=0.0)
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("order", [0.3, 0.7])
+def test_shared_boundary_integrals_match_one_polynomial_at_a_time(order: float) -> None:
+    rng = np.random.default_rng(5)
+    triangle = TriangleGeometry.from_vertices([[0.1, -0.2], [1.3, 0.25], [0.35, 1.1]])
+    polynomials = (
+        AffinePolynomial(0.4, np.array([0.3, -0.2])),
+        QuadraticPolynomial(
+            -0.2, np.array([0.1, 0.5]), np.array([[0.6, 0.1], [0.1, -0.4]])
+        ),
+        AffinePolynomial(1.1, np.array([-0.7, 0.05])),
+    )
+    points = np.vstack([rng.uniform(-1.0, 2.0, size=(20, 2)), [[0.5, 0.3]]])
+    shared = _triangle_boundary_actions_many(triangle, polynomials, points, order)
+    for row, polynomial in zip(shared, polynomials, strict=True):
+        alone = _triangle_boundary_actions_many(triangle, (polynomial,), points, order)
+        np.testing.assert_allclose(row, alone[0], rtol=1.0e-13, atol=1.0e-13)
+
+    tetrahedron = TetrahedronGeometry.from_vertices(
+        [[0.0, 0.0, 0.0], [1.0, 0.1, 0.2], [0.2, 0.9, 0.1], [0.3, 0.2, 1.1]]
+    )
+    affine = tuple(
+        AffinePolynomial(value, rng.normal(size=3)) for value in (0.4, -1.0, 2.0)
+    )
+    points = np.vstack([rng.uniform(-1.0, 2.0, size=(8, 3)), [[0.3, 0.3, 0.3]]])
+    shared = _tetrahedron_actions_many_unchecked(tetrahedron, affine, points, order)
+    for row, polynomial in zip(shared, affine, strict=True):
+        alone = _tetrahedron_piece_action_many_unchecked(
+            SimplexPiece(tetrahedron, polynomial), points, order
+        )
+        np.testing.assert_allclose(row, alone, rtol=1.0e-12, atol=1.0e-12)

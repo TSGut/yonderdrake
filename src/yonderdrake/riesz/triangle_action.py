@@ -386,19 +386,53 @@ def _piece_boundary_action_many(
     geometry = piece.geometry
     if not isinstance(geometry, TriangleGeometry):
         raise TypeError("triangle boundary action requires TriangleGeometry")
-    polynomial = piece.polynomial
-    values_at_points = polynomial.constant + points @ polynomial.gradient
-    if isinstance(polynomial, QuadraticPolynomial):
-        values_at_points += 0.5 * np.einsum(
-            "ij,jk,ik->i",
-            points,
-            polynomial.hessian,
-            points,
-        )
-        gradients = polynomial.gradient[None, :] + points @ polynomial.hessian
-    else:
-        gradients = np.broadcast_to(polynomial.gradient, points.shape)
-    total = np.zeros(points.shape[0], dtype=np.float64)
+    return _triangle_boundary_actions_many(
+        geometry,
+        (piece.polynomial,),
+        points,
+        order,
+        support=support,
+        reference_length=reference_length,
+    )[0]
+
+
+def _triangle_boundary_actions_many(
+    geometry: TriangleGeometry,
+    polynomials: tuple[SimplexPolynomial, ...],
+    points: np.ndarray,
+    order: float,
+    *,
+    support: np.ndarray | None = None,
+    reference_length: float | None = None,
+) -> np.ndarray:
+    """Evaluate several polynomials on one triangle, one row each.
+
+    The edge integrals depend on the triangle and the targets only, and the
+    action is linear in the polynomial, so they are computed once for all
+    polynomials (see :func:`_piece_boundary_action_many`).
+    """
+    count = len(polynomials)
+    values_at_points = np.empty((count, points.shape[0]), dtype=np.float64)
+    gradients = np.empty((count, points.shape[0], 2), dtype=np.float64)
+    for index, polynomial in enumerate(polynomials):
+        values_at_points[index] = polynomial.constant + points @ polynomial.gradient
+        if isinstance(polynomial, QuadraticPolynomial):
+            values_at_points[index] += 0.5 * np.einsum(
+                "ij,jk,ik->i",
+                points,
+                polynomial.hessian,
+                points,
+            )
+            gradients[index] = polynomial.gradient[None, :]
+            gradients[index] += points @ polynomial.hessian
+        else:
+            gradients[index] = polynomial.gradient[None, :]
+    quadratics = [
+        (index, polynomial)
+        for index, polynomial in enumerate(polynomials)
+        if isinstance(polynomial, QuadraticPolynomial)
+    ]
+    total = np.zeros((count, points.shape[0]), dtype=np.float64)
     for vertex, length, tangent, normal in zip(
         geometry.vertices,
         geometry.lengths,
@@ -426,10 +460,9 @@ def _piece_boundary_action_many(
                 1.0 + order,
                 tolerance=geometry.tolerance,
             )
-            total[away_from_edge] += (
-                values_at_points[away_from_edge]
-                * distance[away_from_edge]
-                * high[away_from_edge]
+            total[:, away_from_edge] += (
+                values_at_points[:, away_from_edge]
+                * (distance[away_from_edge] * high[away_from_edge])[None, :]
             )
         low = _line_power_integral_many(
             left,
@@ -445,33 +478,32 @@ def _piece_boundary_action_many(
                 order,
                 geometry.diameter if reference_length is None else reference_length,
             )
-        total += (gradients @ normal) * low
-        if isinstance(polynomial, QuadraticPolynomial) and bool(np.any(away_from_edge)):
+        total += (gradients @ normal) * low[None, :]
+        if quadratics and bool(np.any(away_from_edge)):
+            near_distance = distance[away_from_edge]
             first = _line_first_moment_many(
                 left[away_from_edge],
                 right[away_from_edge],
-                distance[away_from_edge],
+                near_distance,
                 1.0 + order,
             )
-            second = (
-                low[away_from_edge]
-                - distance[away_from_edge] ** 2 * high[away_from_edge]
-            )
-            tangent_hessian = polynomial.hessian @ tangent
-            normal_hessian = polynomial.hessian @ normal
-            quadratic = (
-                float(np.dot(tangent, tangent_hessian)) * second
-                + 2.0
-                * distance[away_from_edge]
-                * float(np.dot(tangent, normal_hessian))
-                * first
-                + distance[away_from_edge] ** 2
-                * float(np.dot(normal, normal_hessian))
-                * high[away_from_edge]
-            )
-            total[away_from_edge] -= (
-                order * distance[away_from_edge] * quadratic / (2.0 * (1.0 - order))
-            )
+            second = low[away_from_edge] - near_distance**2 * high[away_from_edge]
+            for index, polynomial in quadratics:
+                tangent_hessian = polynomial.hessian @ tangent
+                normal_hessian = polynomial.hessian @ normal
+                quadratic = (
+                    float(np.dot(tangent, tangent_hessian)) * second
+                    + 2.0
+                    * near_distance
+                    * float(np.dot(tangent, normal_hessian))
+                    * first
+                    + near_distance**2
+                    * float(np.dot(normal, normal_hessian))
+                    * high[away_from_edge]
+                )
+                total[index, away_from_edge] -= (
+                    order * near_distance * quadratic / (2.0 * (1.0 - order))
+                )
     return total
 
 
@@ -813,19 +845,29 @@ def _scaled_piecewise_affine_action_each(
 ) -> np.ndarray:
     """Evaluate every piece separately, one row of targets per piece."""
     result = np.zeros((len(pieces), points.shape[0]), dtype=np.float64)
-    if pieces and int(pieces[0].geometry.dimension) == 3:
-        from yonderdrake.riesz.tetrahedron_action import (
-            _tetrahedron_piece_action_many_unchecked,
-        )
+    # Consecutive pieces on one cell share its boundary integrals.
+    start = 0
+    while start < len(pieces):
+        stop = start + 1
+        geometry = pieces[start].geometry
+        while stop < len(pieces) and pieces[stop].geometry is geometry:
+            stop += 1
+        polynomials = tuple(piece.polynomial for piece in pieces[start:stop])
+        if isinstance(geometry, TriangleGeometry):
+            result[start:stop] = scale * _triangle_boundary_actions_many(
+                geometry, polynomials, points, order
+            )
+        else:
+            from yonderdrake.riesz.tetrahedron_action import (
+                _tetrahedron_actions_many_unchecked,
+            )
 
-        for index, piece in enumerate(pieces):
-            result[index] = _tetrahedron_piece_action_many_unchecked(
-                piece,
+            result[start:stop] = _tetrahedron_actions_many_unchecked(
+                geometry,
+                polynomials,
                 points,
                 order,
                 edge_evaluation=tetrahedron_edge_evaluation,
             )
-        return result
-    for index, piece in enumerate(pieces):
-        result[index] = _piece_boundary_action_many(piece, points, order)
-    return scale * result
+        start = stop
+    return result

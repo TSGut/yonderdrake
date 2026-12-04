@@ -157,6 +157,21 @@ class SourceActionEvaluator:
         points = np.asarray(targets, dtype=np.float64)
         if not sources:
             return np.zeros((0, points.shape[0]), dtype=np.float64)
+        first = sources[0].points
+        if len(sources) > 1 and all(
+            source.points is first
+            or (
+                source.points.shape == first.shape
+                and np.array_equal(source.points, first)
+            )
+            for source in sources[1:]
+        ):
+            # The basis functions of one cell share its Gauss points, so the
+            # kernel is evaluated once for all of them.
+            kernel, _ = self._quadrature_kernel(sources[:1], points)
+            self.quadrature_evaluations += len(sources)
+            weighted = np.array([source.weighted_values for source in sources])
+            return -self.normalization * (weighted @ kernel.T)
         kernel, weighted_values = self._quadrature_kernel(sources, points)
         offsets = np.cumsum([0] + [source.points.shape[0] for source in sources])
         self.quadrature_evaluations += len(sources)
