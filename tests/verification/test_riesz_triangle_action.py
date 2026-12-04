@@ -12,9 +12,14 @@ from tests.reference.riesz import (
     outside_triangle_float_oracle,
     outside_triangle_oracle,
     riesz_normalization,
+    support_triangle_polar_oracle,
 )
 
-from yonderdrake.riesz.geometry import TriangleGeometry
+from yonderdrake.riesz.geometry import TetrahedronGeometry, TriangleGeometry
+from yonderdrake.riesz.tetrahedron_action import (
+    _support_cone_flux as tetrahedron_cone_flux,
+)
+from yonderdrake.riesz.tetrahedron_action import tetrahedron_action
 from yonderdrake.riesz.triangle_action import (
     AffinePolynomial,
     QuadraticPolynomial,
@@ -22,6 +27,7 @@ from yonderdrake.riesz.triangle_action import (
     SingularPointError,
     _line_power_integral_many,
     _piece_boundary_action_many,
+    _support_cone_flux,
     combine_polynomials,
     line_power_integral,
     piecewise_affine_action,
@@ -368,7 +374,7 @@ def test_global_hat_sums_incident_triangles_at_edge_and_vertex() -> None:
     coarse_vertex = piecewise_affine_action(pieces, [1.0e-4, 2.0e-4], order)
     nearby = piecewise_affine_action(pieces, [1.0e-7, 2.0e-7], order)
     assert abs(nearby - vertex_value) < abs(coarse_vertex - vertex_value)
-    with pytest.raises(SingularPointError, match="s < 1/2"):
+    with pytest.raises(SingularPointError, match="divergent"):
         piecewise_affine_action(pieces, edge_point, 0.7)
 
 
@@ -412,3 +418,221 @@ def test_zero_trace_interface_actions_remain_finite_below_half_order() -> None:
     )
     assert np.isfinite(triangle_affine_action(geometry, affine, point, 0.2))
     assert np.isfinite(triangle_quadratic_action(geometry, quadratic, point, 0.2))
+
+
+_SUPPORT_TRIANGLE = np.array([[0.1, -0.2], [1.3, 0.25], [0.35, 1.1]])
+_SUPPORT_HESSIAN = np.array([[0.6, -0.25], [-0.25, 0.4]])
+
+
+def _centred_quadratic(point: np.ndarray, gradient: np.ndarray) -> QuadraticPolynomial:
+    """``P(y) = gradient . (y - x) + (y - x) . H (y - x) / 2``."""
+    return QuadraticPolynomial(
+        0.5 * point @ _SUPPORT_HESSIAN @ point - gradient @ point,
+        gradient - _SUPPORT_HESSIAN @ point,
+        _SUPPORT_HESSIAN,
+    )
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("order", [0.25, 0.5, 0.75, 0.95])
+def test_finite_triangle_support_actions_match_the_polar_formula(
+    order: float,
+) -> None:
+    # Near a boundary point x the integrand is P(y)|y-x|^(-2-2s) over the
+    # tangent cone K. With P(x) = 0 the linear part gives
+    # grad P(x) . c_K int r^(-2s) dr and the quadratic part is integrable, so
+    # the action is finite when grad P(x) . c_K = 0: for a source vanishing to
+    # second order, a tangential gradient on an edge, and n_0 - n_1 at the
+    # vertex between edges 0 and 1.
+    geometry = TriangleGeometry.from_vertices(_SUPPORT_TRIANGLE)
+    vertices, normals = geometry.vertices, geometry.outward_normals
+    # Not exactly on the edge line in binary.
+    edge_point = vertices[0] + (vertices[1] - vertices[0]) / 3.0
+    vertex = vertices[1]
+    assert geometry.classify(edge_point) == "edge"
+    assert geometry.classify(vertex) == "vertex"
+    tangent = geometry.tangents[0]
+    balanced = normals[0] - normals[1]
+    cases = [
+        (_centred_quadratic(edge_point, np.zeros(2)), edge_point),
+        (_centred_quadratic(edge_point, tangent), edge_point),
+        (AffinePolynomial(-tangent @ edge_point, tangent), edge_point),
+        (_centred_quadratic(vertex, np.zeros(2)), vertex),
+        (AffinePolynomial(-balanced @ vertex, balanced), vertex),
+    ]
+    for polynomial, point in cases:
+        expected = float(
+            support_triangle_polar_oracle(_SUPPORT_TRIANGLE, polynomial, point, order)
+        )
+        if isinstance(polynomial, AffinePolynomial):
+            actual = triangle_affine_action(geometry, polynomial, point, order)
+            batch = triangle_affine_action_many(
+                geometry, polynomial, [[2.0, 2.0], point], order
+            )
+            assert batch[1] == pytest.approx(actual, rel=1.0e-11)
+        else:
+            actual = triangle_quadratic_action(geometry, polynomial, point, order)
+        assert actual == pytest.approx(expected, rel=1.0e-10)
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("order", [0.5, 0.75, 0.95])
+def test_divergent_triangle_support_actions_are_rejected(order: float) -> None:
+    geometry = TriangleGeometry.from_vertices(_SUPPORT_TRIANGLE)
+    vertices, normals = geometry.vertices, geometry.outward_normals
+    edge_point = vertices[0] + (vertices[1] - vertices[0]) / 3.0
+    vertex = vertices[1]
+    cases = [
+        (AffinePolynomial(-normals[0] @ edge_point, normals[0]), edge_point),
+        (AffinePolynomial(-normals[0] @ vertex, normals[0]), vertex),
+        (
+            AffinePolynomial(
+                -(normals[0] + normals[1]) @ vertex, normals[0] + normals[1]
+            ),
+            vertex,
+        ),
+    ]
+    for polynomial, point in cases:
+        with pytest.raises(SingularPointError, match="divergent"):
+            triangle_affine_action(geometry, polynomial, point, order)
+        with pytest.raises(SingularPointError, match="divergent"):
+            triangle_affine_action_many(geometry, polynomial, [point], order)
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("order", [0.25, 0.45])
+def test_triangle_vertex_action_with_a_rounded_edge_end(order: float) -> None:
+    # At this vertex the far end of one edge is computed as -2.2e-16 instead
+    # of zero; the edge integral |z|^(1-2s) / (1-2s) of that end gave a
+    # relative error of 7e2 at s = 0.45.
+    vertices = np.array(
+        [
+            [0.0013684946431638, 0.5706567187406839],
+            [0.28867428112262616, -0.8100090471645607],
+            [-0.0964522023758776, 0.9580383830469432],
+        ]
+    )
+    geometry = TriangleGeometry.from_vertices(vertices)
+    point = vertices[1]
+    gradient = geometry.outward_normals[1]
+    polynomial = AffinePolynomial(-gradient @ point, gradient)
+    expected = float(support_triangle_polar_oracle(vertices, polynomial, point, order))
+    actual = triangle_affine_action(geometry, polynomial, point, order)
+    assert actual == pytest.approx(expected, rel=1.0e-10)
+
+
+_FAN_VERTICES = {
+    2: _SUPPORT_TRIANGLE,
+    3: np.array([[0.0, 0.0, 0.0], [1.0, 0.1, 0.2], [0.2, 0.9, 0.1], [0.3, 0.2, 1.1]]),
+}
+
+_Simplex = TriangleGeometry | TetrahedronGeometry
+
+
+def _centroid_fan(
+    dimension: int,
+) -> tuple[_Simplex, list[_Simplex]]:
+    """Return a simplex and its split into simplices sharing its centroid."""
+    vertices = _FAN_VERTICES[dimension]
+    geometry_type = TriangleGeometry if dimension == 2 else TetrahedronGeometry
+    centre = vertices.mean(axis=0)
+    pieces = [
+        geometry_type.from_vertices(np.vstack([centre, np.delete(vertices, i, 0)]))
+        for i in range(dimension + 1)
+    ]
+    return geometry_type.from_vertices(vertices), pieces
+
+
+def _whole_action(
+    geometry: _Simplex,
+    polynomial: QuadraticPolynomial,
+    point: np.ndarray,
+    order: float,
+) -> float:
+    if isinstance(geometry, TriangleGeometry):
+        return triangle_quadratic_action(geometry, polynomial, point, order)
+    return tetrahedron_action(geometry, polynomial, point, order)
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("dimension", [2, 3])
+@pytest.mark.parametrize("order", [0.25, 0.5, 0.75, 0.95])
+def test_piecewise_sum_matches_the_whole_simplex_at_interfaces(
+    dimension: int,
+    order: float,
+) -> None:
+    # One polynomial on a simplex T and on the pieces of its centroid fan
+    # has the same action. Fan interfaces are interior points of T; points
+    # on the boundary of T are support points shared by several pieces.
+    # Each piece has a nonzero cone flux there; only their sum vanishes.
+    whole, geometries = _centroid_fan(dimension)
+    vertices = _FAN_VERTICES[dimension]
+    centre = vertices.mean(axis=0)
+    rng = np.random.default_rng(11 + dimension)
+    hessian = rng.normal(size=(dimension, dimension))
+    hessian = hessian + hessian.T
+    generic = QuadraticPolynomial(0.4, rng.normal(size=dimension), hessian)
+    interior = [centre, centre + 0.4 * (vertices[1] - centre)]
+    boundary = [vertices[0], vertices[1] + (vertices[2] - vertices[1]) / 3.0]
+    if dimension == 3:
+        interior.append(
+            centre + 0.3 * (vertices[1] - centre) + 0.25 * (vertices[2] - centre)
+        )
+        boundary.append(vertices[1:].mean(axis=0))
+    flux = _support_cone_flux if dimension == 2 else tetrahedron_cone_flux
+    cases = [(generic, point) for point in interior]
+    for point in boundary:
+        weights = np.array([flux(whole, point, unit) for unit in np.eye(dimension)])
+        gradient = rng.normal(size=dimension)
+        gradient -= (gradient @ weights) / (weights @ weights) * weights
+        polynomial = QuadraticPolynomial(
+            0.5 * point @ hessian @ point - gradient @ point,
+            gradient - hessian @ point,
+            hessian,
+        )
+        cases.append((polynomial, point))
+    for polynomial, point in cases:
+        pieces = [SimplexPiece(geometry, polynomial) for geometry in geometries]
+        expected = _whole_action(whole, polynomial, point, order)
+        actual = piecewise_affine_action(pieces, point, order)
+        assert actual == pytest.approx(expected, rel=1.0e-10)
+
+
+@pytest.mark.verification
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_divergent_piecewise_interface_actions_are_rejected(dimension: int) -> None:
+    whole, geometries = _centroid_fan(dimension)
+    vertices = _FAN_VERTICES[dimension]
+    centre = vertices.mean(axis=0)
+    point = centre + 0.4 * (vertices[1] - centre)
+    zero = np.zeros((dimension, dimension))
+
+    def pieces(gradients: list[np.ndarray], values: list[float]) -> list[SimplexPiece]:
+        return [
+            SimplexPiece(
+                geometry,
+                QuadraticPolynomial(value - gradient @ point, gradient, zero),
+            )
+            for geometry, gradient, value in zip(
+                geometries, gradients, values, strict=True
+            )
+        ]
+
+    count = len(geometries)
+    smooth = [np.ones(dimension)] * count
+    kinked = [np.ones(dimension) + 0.3 * i * np.eye(dimension)[0] for i in range(count)]
+    jump = pieces(smooth, [0.4 + 0.1 * i for i in range(count)])
+    kink = pieces(kinked, [0.4] * count)
+    with pytest.raises(SingularPointError, match="divergent"):
+        piecewise_affine_action(jump, point, 0.3)
+    # A kink is finite below one half and diverges from one half on.
+    assert np.isfinite(piecewise_affine_action(kink, point, 0.3))
+    for order in (0.5, 0.75):
+        with pytest.raises(SingularPointError, match="divergent"):
+            piecewise_affine_action(kink, point, order)
+    # A nonzero value on the outer boundary diverges at every order.
+    with pytest.raises(SingularPointError, match="divergent"):
+        piecewise_affine_action(pieces(smooth, [0.4] * count), vertices[0], 0.3)
+    overlapping = [SimplexPiece(whole, kink[0].polynomial), *kink]
+    with pytest.raises(ValueError, match="overlap"):
+        piecewise_affine_action(overlapping, point, 0.3)
