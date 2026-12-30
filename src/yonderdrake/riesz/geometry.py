@@ -49,6 +49,17 @@ class TriangleGeometry:
         *,
         relative_tolerance: float = 1.0e-12,
     ) -> TriangleGeometry:
+        """Build the geometry from the vertices, in either orientation.
+
+        Parameters
+        ----------
+        vertices : array_like
+            The vertices, with shape ``(3, 2)``.
+        relative_tolerance : float, default 1e-12
+            The distance to the boundary, as a fraction of the diameter, within
+            which a point counts as lying on it. A triangle that is flatter
+            than this is rejected.
+        """
         points = np.asarray(vertices, dtype=np.float64)
         if points.shape != (3, 2) or not np.all(np.isfinite(points)):
             raise ValueError("vertices must be a finite array with shape (3, 2)")
@@ -122,10 +133,13 @@ class TriangleGeometry:
             if bool(np.any(np.abs(signed) <= self.tolerance)):
                 return "edge"
             return "inside"
-        distance = _point_triangle_distance(self, x)
-        if distance <= self.diameter:
+        if self.exterior_distance(x) <= self.diameter:
             return "outside_near"
         return "outside_far"
+
+    def exterior_distance(self, point: object) -> float:
+        """Return the distance from a point outside the triangle to it."""
+        return _point_triangle_distance(self, np.asarray(point, dtype=np.float64))
 
 
 def _point_segment_distance(
@@ -181,6 +195,17 @@ class TetrahedronGeometry:
         *,
         relative_tolerance: float = 1.0e-12,
     ) -> TetrahedronGeometry:
+        """Build the geometry from the vertices, in either orientation.
+
+        Parameters
+        ----------
+        vertices : array_like
+            The vertices, with shape ``(4, 3)``.
+        relative_tolerance : float, default 1e-12
+            The distance to the boundary, as a fraction of the diameter, within
+            which a point counts as lying on it. A tetrahedron that is flatter
+            than this is rejected.
+        """
         points = np.asarray(vertices, dtype=np.float64)
         if points.shape != (4, 3) or not np.all(np.isfinite(points)):
             raise ValueError("vertices must be a finite array with shape (4, 3)")
@@ -264,10 +289,14 @@ class TetrahedronGeometry:
             if zeros == 1:
                 return "face"
             return "inside"
-        distance = min(_point_triangle_distance_3d(x, face) for face in self.faces)
-        if distance <= self.diameter:
+        if self.exterior_distance(x) <= self.diameter:
             return "outside_near"
         return "outside_far"
+
+    def exterior_distance(self, point: object) -> float:
+        """Return the distance from a point outside the tetrahedron to it."""
+        x = np.asarray(point, dtype=np.float64)
+        return min(_point_triangle_distance_3d(x, face) for face in self.faces)
 
 
 def _point_triangle_distance_3d(point: np.ndarray, triangle: np.ndarray) -> float:
@@ -322,7 +351,7 @@ def _point_triangle_distance_3d(point: np.ndarray, triangle: np.ndarray) -> floa
 
     denominator = 1.0 / (vertex_region + edge_region + third_edge_region)
     second_coordinate = edge_region * denominator
-    third_coordinate = third_edge_region * denominator
+    third_coordinate = vertex_region * denominator
     closest = first + first_edge * second_coordinate + second_edge * third_coordinate
     return float(np.linalg.norm(point - closest))
 

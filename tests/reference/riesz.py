@@ -9,6 +9,7 @@ from scipy.integrate import dblquad
 from yonderdrake.riesz.geometry import TriangleGeometry
 from yonderdrake.riesz.triangle_action import (
     AffinePolynomial,
+    MonomialPolynomial,
     QuadraticPolynomial,
     SimplexPiece,
     SimplexPolynomial,
@@ -149,11 +150,17 @@ def outside_tetrahedron_volume_oracle(
         * (1.0 - a) ** 2
         * (1.0 - b)
     ).ravel() * abs(float(np.linalg.det(edges.T)))
-    values = polynomial.constant + sources @ polynomial.gradient
-    if isinstance(polynomial, QuadraticPolynomial):
-        values = values + 0.5 * np.einsum(
-            "ni,ij,nj->n", sources, polynomial.hessian, sources
+    if isinstance(polynomial, MonomialPolynomial):
+        values = (
+            np.prod(sources[:, None, :] ** polynomial.exponents[None, :, :], axis=2)
+            @ polynomial.coefficients
         )
+    else:
+        values = polynomial.constant + sources @ polynomial.gradient
+        if isinstance(polynomial, QuadraticPolynomial):
+            values = values + 0.5 * np.einsum(
+                "ni,ij,nj->n", sources, polynomial.hessian, sources
+            )
     distances = np.linalg.norm(sources - x, axis=1)
     integral = float(np.dot(tensor_weights * values, distances ** (-3.0 - 2.0 * order)))
     return -float(riesz_normalization(3, order)) * integral

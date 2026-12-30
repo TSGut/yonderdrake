@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from scipy.integrate import nquad
+from scipy.integrate import nquad, quad
 from tests.reference.riesz import (
     outside_tetrahedron_volume_oracle,
     riesz_normalization,
@@ -15,9 +15,8 @@ from yonderdrake.riesz.geometry import TetrahedronGeometry
 from yonderdrake.riesz.tetrahedron_action import (
     _automatic_appell_mask,
     _edge_geometry,
-    _face_moments_many,
+    _face_integrals_many,
     _projected_turns,
-    _radial_moment,
     _tetrahedron_piece_action_many_unchecked,
     tetrahedron_action,
     tetrahedron_action_many,
@@ -112,58 +111,71 @@ def test_tetrahedron_action_handles_zero_trace_on_a_support_face() -> None:
 
 
 @pytest.mark.verification
-def test_vectorized_face_moments_handle_mixed_coplanar_targets() -> None:
+def test_vectorized_face_integrals_handle_mixed_coplanar_targets() -> None:
     face = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
     normal = np.array([0.0, 0.0, 1.0])
     points = np.array([[0.23, 0.31, 0.0], [0.3, 0.2, 0.4]])
-    hessian = np.array([[0.4, 0.1, 0.2], [0.1, -0.3, 0.05], [0.2, 0.05, 0.6]])
-    together = _face_moments_many(face, normal, points, 0.8, 1.8, hessian)
-    separate = [
-        _face_moments_many(face, normal, point[None, :], 0.8, 1.8, hessian)
-        for point in points
-    ]
-    for component, expected in zip(together, zip(*separate, strict=True), strict=True):
-        np.testing.assert_allclose(component, np.concatenate(expected))
+    for edge_evaluation in ("appell", "quadrature"):
+        together = _face_integrals_many(
+            face,
+            normal,
+            points,
+            0.3,
+            moment_count=3,
+            line_count=3,
+            edge_evaluation=edge_evaluation,
+        )
+        separate = [
+            _face_integrals_many(
+                face,
+                normal,
+                point[None, :],
+                0.3,
+                moment_count=3,
+                line_count=3,
+                edge_evaluation=edge_evaluation,
+            )
+            for point in points
+        ]
+        for name in ("signed_distances", "moments", "lines", "offsets"):
+            np.testing.assert_allclose(
+                getattr(together, name),
+                np.concatenate([getattr(part, name) for part in separate], axis=-1),
+            )
+        # In the plane of the face only the moment of the gradient term is kept.
+        assert together.signed_distances[0] == 0.0
+        assert np.all(together.moments[[0, 2], 0] == 0.0)
+        assert np.all(together.lines[:, :, 0] == 0.0)
 
 
 @pytest.mark.verification
 @pytest.mark.parametrize(
-    ("point", "low_exponent", "high_exponent"),
+    ("point", "order"),
     [
-        (np.array([0.2, 0.3, 0.4]), 0.8, 1.8),
-        (np.array([0.5, -0.01, 0.01]), 1.0, 2.0),
+        (np.array([0.2, 0.3, 0.4]), 0.3),
+        (np.array([0.5, -0.01, 0.01]), 0.5),
     ],
 )
-def test_appell_face_moments_match_independent_surface_integrals(
+def test_appell_face_integrals_match_independent_integrals(
     point: np.ndarray,
-    low_exponent: float,
-    high_exponent: float,
+    order: float,
 ) -> None:
     face = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
     normal = np.array([0.0, 0.0, 1.0])
-    hessian = np.array([[0.4, 0.1, 0.2], [0.1, -0.3, 0.05], [0.2, 0.05, 0.6]])
-    actual = np.array(
-        [
-            values[0]
-            for values in _face_moments_many(
-                face,
-                normal,
-                point[None, :],
-                low_exponent,
-                high_exponent,
-                hessian,
-                edge_evaluation="appell",
-            )
-        ]
+    actual = _face_integrals_many(
+        face,
+        normal,
+        point[None, :],
+        order,
+        moment_count=4,
+        line_count=4,
+        edge_evaluation="appell",
     )
 
-    def surface_integral(exponent: float, *, hessian_moment: bool) -> float:
+    def surface_integral(exponent: float) -> float:
         def integrand(second: float, first: float) -> float:
             relative = np.array([first, second, 0.0]) - point
-            value = np.dot(relative, relative) ** (-exponent)
-            if hessian_moment:
-                value *= np.dot(relative, hessian @ normal)
-            return float(value)
+            return float(np.dot(relative, relative) ** (-exponent))
 
         value, error = nquad(
             integrand,
@@ -173,47 +185,82 @@ def test_appell_face_moments_match_independent_surface_integrals(
         assert error < 2.0e-7 * max(1.0, abs(value))
         return float(value)
 
-    expected = np.array(
-        [
-            surface_integral(low_exponent, hessian_moment=False),
-            surface_integral(high_exponent, hessian_moment=False),
-            surface_integral(low_exponent, hessian_moment=True),
-        ]
+    # The moments I_e with e = 3/2 + s - i.
+    expected = np.array([surface_integral(1.5 + order - index) for index in range(4)])
+    np.testing.assert_allclose(
+        actual.moments[:, 0], expected, rtol=2.0e-9, atol=2.0e-11
     )
-    np.testing.assert_allclose(actual, expected, rtol=2.0e-9, atol=2.0e-11)
+
+    projection = point - np.dot(point - face[0], normal) * normal
+    for edge_index, (left, right) in enumerate(
+        zip(face, np.roll(face, -1, axis=0), strict=True)
+    ):
+        edge = right - left
+        foot = np.dot(projection - left, edge) / np.dot(edge, edge)
+        # The signed distance from the projected target to the edge line, in
+        # edge lengths, positive where the face lies on the left of the edge.
+        offset = np.dot(np.cross(left - projection, edge), normal) / np.dot(edge, edge)
+        assert actual.offsets[edge_index, 0] == pytest.approx(offset, abs=1.0e-15)
+        for moment in range(4):
+            value, error = quad(
+                _line_moment_integrand,
+                0.0,
+                1.0,
+                args=(left, edge, point, foot, moment, order),
+                epsabs=1.0e-13,
+                epsrel=1.0e-13,
+            )
+            assert error < 1.0e-9 * max(1.0, abs(value))
+            assert actual.lines[edge_index, moment, 0] == pytest.approx(
+                value, rel=2.0e-9, abs=2.0e-11
+            )
+
+
+def _line_moment_integrand(
+    parameter: float,
+    left: np.ndarray,
+    edge: np.ndarray,
+    point: np.ndarray,
+    foot: float,
+    moment: int,
+    order: float,
+) -> float:
+    relative = left + parameter * edge - point
+    return float(
+        (parameter - foot) ** moment * np.dot(relative, relative) ** (-0.5 - order)
+    )
 
 
 @pytest.mark.verification
 @pytest.mark.parametrize("order", [0.2, 0.5, 0.8])
-def test_appell_face_moments_match_high_order_edge_quadrature(order: float) -> None:
+def test_appell_face_integrals_match_high_order_edge_quadrature(order: float) -> None:
     face = np.array([[0.1, -0.2, 0.3], [1.2, 0.1, 0.4], [-0.1, 0.9, 0.6]])
     raw_normal = np.cross(face[1] - face[0], face[2] - face[0])
     normal = raw_normal / np.linalg.norm(raw_normal)
     points = np.array([[0.3, 0.2, 1.1], [1.4, -0.4, 0.8], [-0.5, 0.1, -0.2]])
-    hessian = np.array([[0.4, 0.1, 0.2], [0.1, -0.3, 0.05], [0.2, 0.05, 0.6]])
-    low_exponent = 0.5 + order
-    high_exponent = 1.5 + order
-    expected = _face_moments_many(
+    expected = _face_integrals_many(
         face,
         normal,
         points,
-        low_exponent,
-        high_exponent,
-        hessian,
+        order,
+        moment_count=4,
+        line_count=5,
         tangent_count=128,
         edge_evaluation="quadrature",
     )
-    actual = _face_moments_many(
+    actual = _face_integrals_many(
         face,
         normal,
         points,
-        low_exponent,
-        high_exponent,
-        hessian,
+        order,
+        moment_count=4,
+        line_count=5,
         edge_evaluation="appell",
     )
-    for values, reference in zip(actual, expected, strict=True):
-        np.testing.assert_allclose(values, reference, rtol=4.0e-10, atol=2.0e-11)
+    for name in ("moments", "lines", "offsets"):
+        np.testing.assert_allclose(
+            getattr(actual, name), getattr(expected, name), rtol=4.0e-10, atol=2.0e-11
+        )
 
 
 @pytest.mark.verification
@@ -221,47 +268,33 @@ def test_automatic_edge_evaluation_routes_by_projected_edge_separation() -> None
     face = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
     normal = np.array([0.0, 0.0, 1.0])
     points = np.array([[0.5, -0.01, 0.01], [3.0, 2.0, 4.0]])
-    hessian = np.array([[0.4, 0.1, 0.2], [0.1, -0.3, 0.05], [0.2, 0.05, 0.6]])
     np.testing.assert_array_equal(
         _automatic_appell_mask(face, normal, points),
         [True, False],
     )
 
-    automatic = _face_moments_many(
-        face,
-        normal,
-        points,
-        1.0,
-        2.0,
-        hessian,
-        edge_evaluation="automatic",
-    )
-    near_appell = _face_moments_many(
-        face,
-        normal,
-        points[:1],
-        1.0,
-        2.0,
-        hessian,
-        edge_evaluation="appell",
-    )
-    far_quadrature = _face_moments_many(
-        face,
-        normal,
-        points[1:],
-        1.0,
-        2.0,
-        hessian,
-        edge_evaluation="quadrature",
-    )
-    for values, near, far in zip(
-        automatic,
-        near_appell,
-        far_quadrature,
-        strict=True,
-    ):
-        assert values[0] == near[0]
-        assert values[1] == far[0]
+    def integrals(targets: np.ndarray, edge_evaluation: str) -> object:
+        return _face_integrals_many(
+            face,
+            normal,
+            targets,
+            0.5,
+            moment_count=3,
+            line_count=2,
+            edge_evaluation=edge_evaluation,
+        )
+
+    automatic = integrals(points, "automatic")
+    near_appell = integrals(points[:1], "appell")
+    far_quadrature = integrals(points[1:], "quadrature")
+    for name in ("signed_distances", "moments", "lines", "offsets"):
+        values = getattr(automatic, name)
+        np.testing.assert_array_equal(
+            values[..., 0], getattr(near_appell, name)[..., 0]
+        )
+        np.testing.assert_array_equal(
+            values[..., 1], getattr(far_quadrature, name)[..., 0]
+        )
 
     scale = 37.0
     np.testing.assert_array_equal(
@@ -291,21 +324,6 @@ def test_appell_is_default_for_direct_tetrahedron_actions() -> None:
         tetrahedron_action_many(geometry, polynomial, points, 0.7), expected
     )
     assert tetrahedron_action(geometry, polynomial, points[0], 0.7) == expected[0]
-
-
-@pytest.mark.verification
-def test_radial_moment_zero_distance_limits_and_validation() -> None:
-    squared_radius = np.array([0.25, 1.0, 4.0])
-    finite = _radial_moment(squared_radius, 0.0, 0.4, 1)
-    np.testing.assert_allclose(finite, squared_radius**-0.4 / 1.2)
-    assert np.all(np.isinf(_radial_moment(squared_radius, 0.0, 1.2, 1)))
-    with pytest.raises(ValueError, match="cannot mix"):
-        _radial_moment(
-            np.vstack((squared_radius, squared_radius)),
-            np.array([0.0, 0.2]),
-            0.4,
-            1,
-        )
 
 
 @pytest.mark.verification

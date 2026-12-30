@@ -1,23 +1,42 @@
-"""Boundary-reduced action for tetrahedron-supported quadratic polynomials."""
+"""Boundary-reduced action for tetrahedron-supported polynomials.
+
+For a target ``z`` away from the boundary and the homogeneous Taylor terms
+``Q_m`` of the polynomial at ``z``, the action is a sum over the faces. On a
+face with outward normal ``n`` and signed distance ``h``, the tangential
+part of each ``Q_m(h n + u)`` splits into a multiple of ``|u|^j`` and a rest
+with zero mean on circles. The radial parts need the face moments
+``I_e = int_F (h^2 + |u|^2)^(-e) dA``, ``e = 3/2 + s - i``; the rest is the
+divergence of a field whose flux through an edge is a polynomial in the edge
+parameter against ``(H^2 + L^2 tau^2)^(-1/2 - s)``. None of these integrals
+depends on the polynomial, so all polynomials on one tetrahedron share them.
+"""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import cache
-from math import atan2, pi
+from math import atan2, comb, pi
 from typing import Literal, cast
 
 import numpy as np
 from numpy.polynomial.legendre import leggauss
 from scipy.integrate import quad
-from scipy.special import hyp2f1
+from scipy.special import hyp2f1, spence
 
 from yonderdrake.riesz._appell_f1 import appell_f1_a_plus_one
 from yonderdrake.riesz.geometry import TetrahedronGeometry
+from yonderdrake.riesz.polynomial import (
+    SimplexPolynomial,
+    exponent_index,
+    frame_substitutions,
+    taylor_terms,
+)
 from yonderdrake.riesz.triangle_action import (
-    AffinePolynomial,
-    QuadraticPolynomial,
     SimplexPiece,
     _check_support_point,
+    _far_action_many,
+    _line_power_integral_many,
+    _uses_quadrature,
     _validate_order,
     riesz_normalization,
 )
@@ -53,36 +72,6 @@ def _unit_legendre(count: int) -> tuple[np.ndarray, np.ndarray]:
     return nodes, weights
 
 
-def _radial_moment(
-    squared_radius: np.ndarray,
-    distance: float | np.ndarray,
-    exponent: float,
-    moment: int,
-) -> np.ndarray:
-    """Integrate ``rho**moment / (h**2 + a*rho**2)**exponent``."""
-    distance_array = np.abs(np.asarray(distance, dtype=np.float64))
-    if distance_array.ndim and squared_radius.ndim > distance_array.ndim:
-        distance_array = distance_array[..., None]
-    if bool(np.any(distance_array == 0.0)):
-        if not bool(np.all(distance_array == 0.0)):
-            raise ValueError("radial moments cannot mix zero and nonzero distances")
-        power = moment + 1.0 - 2.0 * exponent
-        if power <= 0.0:
-            return np.full_like(squared_radius, np.inf)
-        return squared_radius ** (-exponent) / power
-    parameter = -(squared_radius / distance_array**2)
-    return (
-        distance_array ** (-2.0 * exponent)
-        * hyp2f1(
-            exponent,
-            0.5 * (moment + 1.0),
-            0.5 * (moment + 3.0),
-            parameter,
-        )
-        / (moment + 1.0)
-    )
-
-
 def _shifted_power(
     squared_base: float | np.ndarray,
     exponent: float,
@@ -109,11 +98,26 @@ def _relative_power(
     squared_base: float | np.ndarray,
     increment: float | np.ndarray,
     exponent: float,
+    total: float | np.ndarray | None = None,
 ) -> np.ndarray:
-    """Return ``((b + q)**delta - b**delta) / (2 delta)`` without cancellation."""
+    """Return ``((b + q)**delta - b**delta) / (2 delta)`` without cancellation.
+
+    ``q`` carries the accuracy while it is small against ``b``. Where
+    ``b + q`` is small against ``b`` the quotient ``q / b`` rounds towards
+    ``-1`` and loses it; a caller that can reach such values passes ``b + q``,
+    computed without that cancellation, as ``total``.
+    """
     delta = 1.0 - exponent
     base = np.asarray(squared_base, dtype=np.float64)
-    logarithm = np.log1p(np.asarray(increment, dtype=np.float64) / base)
+    ratio = np.asarray(increment, dtype=np.float64) / base
+    if total is None:
+        logarithm = np.log1p(ratio)
+    else:
+        cancelling = ratio < -0.5
+        logarithm = np.log1p(np.where(cancelling, 0.0, ratio))
+        logarithm = np.where(
+            cancelling, np.log(np.where(cancelling, total / base, 1.0)), logarithm
+        )
     if delta == 0.0:
         return 0.5 * logarithm
     return base**delta * np.expm1(delta * logarithm) / (2.0 * delta)
@@ -211,7 +215,23 @@ def _adaptive_edge_moment(
     return float(value)
 
 
-def _edge_moment_many(
+def _dilogarithm(values: np.ndarray) -> np.ndarray:
+    """Return ``Li_2`` on the closed unit disc.
+
+    ``scipy.special.spence(z)`` is ``Li_2(1 - z)``. For complex arguments
+    its series divides by ``w^2 + 4 w + 1``, ``w = 1 - z``, and loses digits
+    around the zero ``w = sqrt(3) - 2``. There the duplication formula
+    ``Li_2(w) = Li_2(w^2) / 2 - Li_2(-w)`` leads to arguments away from it.
+    """
+    result = np.asarray(spence(1.0 - values))
+    unstable = np.abs(values * values + 4.0 * values + 1.0) < 0.5
+    if bool(np.any(unstable)):
+        near = values[unstable]
+        result[unstable] = 0.5 * spence(1.0 - near * near) - spence(1.0 + near)
+    return result
+
+
+def _edge_moments_many(
     lower: np.ndarray,
     upper: np.ndarray,
     squared_distance_to_line: np.ndarray,
@@ -219,217 +239,319 @@ def _edge_moment_many(
     signed_jacobians: np.ndarray,
     angles: np.ndarray,
     edge_length: float,
-    exponent: float,
-    squared_shift: np.ndarray | None,
-) -> np.ndarray:
-    r"""Return the contribution of one edge to a first face moment.
+    order: float,
+    low_shift: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Return the contributions of one edge to the two first face moments.
 
-    The contribution is ``J * integral g(|u(t)|^2) dt`` with the signed
-    Jacobian ``J`` and
-    ``g(r^2) = ((h^2 + r^2)^delta - S^(2 delta)) / (2 delta r^2)``. The face
-    moment is the sum of the three contributions minus the reference
-    constant times the angle that the face subtends at the projected target
-    (:func:`_projected_turns`). The singular constant ``h^(2 delta)`` of the
-    radial primitive never enters an edge term.
+    For each of ``e = 1/2 + s`` and ``e = 3/2 + s`` the contribution is
+    ``J * integral g(|u(t)|^2) dt`` with the signed Jacobian ``J`` and
+    ``g(r^2) = ((h^2 + r^2)^delta - S^(2 delta)) / (2 delta r^2)``,
+    ``delta = 1 - e``. The face moment is the sum of the three contributions
+    minus the reference constant times the angle that the face subtends at
+    the projected target (:func:`_projected_turns`). The singular constant
+    ``h^(2 delta)`` of the radial primitive never enters an edge term. Only
+    ``e = 1/2 + s`` has a reference ``S``, given by ``low_shift``.
+
+    With ``sigma = H^2 + L^2 tau^2`` and ``rho^2 = d^2 + L^2 tau^2``, the
+    primitives are
+
+    .. math::
+        K_0 = \int \sigma^{-1/2-s} \rho^{-2} \, d\tau, \qquad
+        K_1 = \int \sigma^{1/2-s} \rho^{-2} \, d\tau = h^2 K_0 + M_0, \qquad
+        M_0 = \int \sigma^{-1/2-s} \, d\tau,
+
+    so each edge endpoint needs one Appell function, for ``K_0``, and one
+    Gauss function, for ``M_0``. At ``s = 1/2`` the lower moment is
+
+    .. math::
+        \tfrac12 \int \log(\sigma / S^2) \rho^{-2} \, d\tau
+        = \frac{1}{2 L d} \Bigl[ 2 \theta \log\frac{H + d}{S}
+        + \operatorname{Im}\bigl\{ \operatorname{Li}_2(-e^{2 i \theta})
+        - \operatorname{Li}_2(-\eta e^{2 i \theta}) \bigr\} \Bigr],
+
+    with ``theta = arctan(L tau / d)`` and ``eta = (H - d) / (H + d)``.
     """
-    result = np.zeros(lower.shape, dtype=np.float64)
+    low_exponent = 0.5 + order
+    high_exponent = 1.5 + order
+    low_delta = 1.0 - low_exponent
+    high_delta = 1.0 - high_exponent
+    low = np.zeros(lower.shape, dtype=np.float64)
+    high = np.zeros(lower.shape, dtype=np.float64)
     active = signed_jacobians != 0.0
-    delta = 1.0 - exponent
-    line_scale = edge_length**2
-    regular = (
-        active
-        & (squared_distance_to_line > 1.0e-14 * line_scale)
-        & (abs(delta) > 1.0e-5)
-    )
-    if bool(np.any(regular)):
-        indices = np.flatnonzero(regular)
-        d2 = squared_distance_to_line[regular]
-        h2 = squared_face_distance[regular]
-        h2_plus_d2 = h2 + d2
+    closed = active & (squared_distance_to_line > 1.0e-14 * edge_length**2)
+    low_closed = closed.copy()
+    high_closed = closed.copy()
+    tiny = np.finfo(np.float64).tiny
+    if bool(np.any(closed)):
+        indices = np.flatnonzero(closed)
+        count = indices.size
+        d2 = squared_distance_to_line[closed]
+        h2 = squared_face_distance[closed]
         endpoint_d2 = np.tile(d2, 2)
-        endpoint_h2_plus_d2 = np.tile(h2_plus_d2, 2)
-        endpoint_shift = (
-            None if squared_shift is None else np.tile(squared_shift[regular], 2)
-        )
-
-        def primitive_parts(tau: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            tau_squared_edge = (edge_length * tau) ** 2
-            first = (
-                tau
-                * endpoint_h2_plus_d2**delta
-                * np.asarray(
-                    appell_f1_a_plus_one(
-                        0.5,
-                        1.0,
-                        exponent - 1.0,
-                        -tau_squared_edge / endpoint_d2,
-                        -tau_squared_edge / endpoint_h2_plus_d2,
-                    )
+        endpoint_base = np.tile(h2 + d2, 2)
+        tau = np.concatenate((upper[closed], lower[closed]))
+        tau_squared_edge = (edge_length * tau) ** 2
+        appell = (
+            tau
+            * endpoint_base**high_delta
+            * np.asarray(
+                appell_f1_a_plus_one(
+                    0.5,
+                    1.0,
+                    high_exponent - 1.0,
+                    -tau_squared_edge / endpoint_d2,
+                    -tau_squared_edge / endpoint_base,
                 )
-                / endpoint_d2
             )
-            if endpoint_shift is None:
-                return first, np.zeros_like(first)
-            second = (
+            / endpoint_d2
+        )
+
+        def settle(
+            values: np.ndarray,
+            scale: np.ndarray,
+            mask: np.ndarray,
+            result: np.ndarray,
+        ) -> None:
+            # Cancellation between the endpoint values, or between the
+            # parts of a primitive, sends the target to the adaptive rule.
+            stable = np.isfinite(values) & (
+                np.abs(values) > 1.0e-3 * np.maximum(scale, tiny)
+            )
+            result[indices[stable]] = values[stable]
+            mask[indices[~stable]] = False
+
+        numerator = appell[:count] - appell[count:]
+        settle(
+            signed_jacobians[closed] * numerator / (2.0 * high_delta),
+            np.abs(signed_jacobians[closed])
+            * (np.abs(appell[:count]) + np.abs(appell[count:]))
+            / abs(2.0 * high_delta),
+            high_closed,
+            high,
+        )
+        if low_delta == 0.0:
+            assert low_shift is not None
+            distance = np.sqrt(d2)
+            base = np.sqrt(h2 + d2)
+            ratio = np.tile((base - distance) / (base + distance), 2)
+            rotation = np.exp(2j * np.arctan(edge_length * tau / np.tile(distance, 2)))
+            dilogarithms = (
+                _dilogarithm(-rotation) - _dilogarithm(-ratio * rotation)
+            ).imag
+            logarithm = angles[closed] * np.log(
+                (base + distance) / np.sqrt(low_shift[closed])
+            )
+            oscillation = (
+                0.5
+                * np.sign(signed_jacobians[closed])
+                * (dilogarithms[:count] - dilogarithms[count:])
+            )
+            settle(
+                logarithm + oscillation,
+                np.abs(logarithm)
+                + 0.5 * (np.abs(dilogarithms[:count]) + np.abs(dilogarithms[count:])),
+                low_closed,
+                low,
+            )
+        elif abs(low_delta) > 1.0e-5:
+            gauss = (
                 tau
-                * endpoint_shift**delta
-                * hyp2f1(0.5, 1.0, 1.5, -tau_squared_edge / endpoint_d2)
-                / endpoint_d2
+                * endpoint_base**high_delta
+                * hyp2f1(0.5, low_exponent, 1.5, -tau_squared_edge / endpoint_base)
             )
-            return first, second
+            first = np.tile(h2, 2) * appell + gauss
+            if low_shift is None:
+                second = np.zeros_like(first)
+            else:
+                second = (
+                    tau
+                    * np.tile(low_shift[closed], 2) ** low_delta
+                    * hyp2f1(0.5, 1.0, 1.5, -tau_squared_edge / endpoint_d2)
+                    / endpoint_d2
+                )
+            numerator = (first[:count] - first[count:]) - (
+                second[:count] - second[count:]
+            )
+            settle(
+                signed_jacobians[closed] * numerator / (2.0 * low_delta),
+                np.abs(signed_jacobians[closed])
+                * (
+                    np.abs(first[:count])
+                    + np.abs(first[count:])
+                    + np.abs(second[:count])
+                    + np.abs(second[count:])
+                )
+                / abs(2.0 * low_delta),
+                low_closed,
+                low,
+            )
+        else:
+            low_closed[:] = False
 
-        endpoint_count = indices.size
-        first, second = primitive_parts(
-            np.concatenate((upper[regular], lower[regular]))
-        )
-        numerator = (first[:endpoint_count] - first[endpoint_count:]) - (
-            second[:endpoint_count] - second[endpoint_count:]
-        )
-        # Cancellation between the endpoint values, or between the two
-        # primitives, sends the target to the adaptive rule.
-        scale = (
-            np.abs(first[:endpoint_count])
-            + np.abs(first[endpoint_count:])
-            + np.abs(second[:endpoint_count])
-            + np.abs(second[endpoint_count:])
-        )
-        stable = np.isfinite(numerator) & (
-            np.abs(numerator) > 1.0e-3 * np.maximum(scale, np.finfo(np.float64).tiny)
-        )
-        result[indices[stable]] = (
-            signed_jacobians[indices[stable]] * numerator[stable] / (2.0 * delta)
-        )
-        regular[indices[~stable]] = False
-
-    for index in np.flatnonzero(active & ~regular):
-        d2 = float(squared_distance_to_line[index])
-        h2 = float(squared_face_distance[index])
-        shift = None if squared_shift is None else float(squared_shift[index])
-        base, _ = _edge_reference(
-            h2, d2, float(lower[index]), float(upper[index]), edge_length
-        )
-        result[index] = float(signed_jacobians[index]) * _adaptive_edge_moment(
-            float(lower[index]),
-            float(upper[index]),
-            d2,
-            h2,
-            edge_length,
-            exponent,
-        ) + float(_shifted_power(base, exponent, shift)) * float(angles[index])
-    return result
-
-
-def _adaptive_shifted_edge_power_integral(
-    lower: float,
-    upper: float,
-    squared_base: float,
-    squared_scale: float,
-    edge_length: float,
-    delta: float,
-) -> float:
-    """Integrate a constant-shifted radial power, continuously through zero.
-
-    As in :func:`_adaptive_edge_moment`, ``L tau = b sinh(u)`` with
-    ``b^2 = squared_base`` turns the narrow logarithmic peak of a target close
-    to the line of the edge into a smooth integrand in ``u``.
-    """
-    scale_power = squared_scale**delta
-
-    def power(squared_radius: float) -> float:
-        logarithm = np.log(squared_radius / squared_scale)
-        if delta == 0.0:
-            return float(0.5 * logarithm)
-        return float(scale_power * np.expm1(delta * logarithm) / (2.0 * delta))
-
-    if squared_base == 0.0:
-        value, _ = quad(
-            lambda tau: power((edge_length * tau) ** 2),
-            lower,
-            upper,
-            epsabs=1.0e-14,
-            epsrel=2.0e-13,
-            limit=200,
-            points=[0.0] if lower < 0.0 < upper else None,
-        )
-        return float(value)
-    base = float(np.sqrt(squared_base))
-
-    def integrand(stretch: float) -> float:
-        return power(squared_base * np.cosh(stretch) ** 2) * float(
-            base * np.cosh(stretch) / edge_length
-        )
-
-    lower_stretch = float(np.arcsinh(edge_length * lower / base))
-    upper_stretch = float(np.arcsinh(edge_length * upper / base))
-    value, _ = quad(
-        integrand,
-        lower_stretch,
-        upper_stretch,
-        epsabs=1.0e-14,
-        epsrel=2.0e-13,
-        limit=200,
-        points=[0.0] if lower_stretch < 0.0 < upper_stretch else None,
-    )
-    return float(value)
+    for result, mask, exponent, shifts in (
+        (low, low_closed, low_exponent, low_shift),
+        (high, high_closed, high_exponent, None),
+    ):
+        for index in np.flatnonzero(active & ~mask):
+            d2 = float(squared_distance_to_line[index])
+            h2 = float(squared_face_distance[index])
+            shift = None if shifts is None else float(shifts[index])
+            base, _ = _edge_reference(
+                h2, d2, float(lower[index]), float(upper[index]), edge_length
+            )
+            result[index] = float(signed_jacobians[index]) * _adaptive_edge_moment(
+                float(lower[index]),
+                float(upper[index]),
+                d2,
+                h2,
+                edge_length,
+                exponent,
+            ) + float(_shifted_power(base, exponent, shift)) * float(angles[index])
+    return low, high
 
 
-def _shifted_edge_power_integral_many(
+# The recurrence for the line moments loses digits like (H / (L tau))^2 for
+# small L tau / H; below this ratio a Gauss-Legendre rule is used, which
+# converges there because the integrand is analytic within H / L of the edge.
+_LINE_RECURRENCE_RATIO = 1.0
+_LINE_RULE_COUNT = 24
+# Largest order for which M_1 is taken from M_0 (see _edge_power_integrals).
+_POWER_RECURRENCE_ORDER = 0.75
+
+
+def _edge_line_moments(
     lower: np.ndarray,
     upper: np.ndarray,
     squared_base: np.ndarray,
-    squared_scale: np.ndarray,
     edge_length: float,
-    exponent: float,
+    order: float,
+    count: int,
 ) -> np.ndarray:
-    """Integrate the divergence-field factor for a linear numerator."""
-    delta = 1.0 - exponent
-    if abs(delta) <= 1.0e-5:
-        return np.asarray(
-            [
-                _adaptive_shifted_edge_power_integral(
-                    float(left),
-                    float(right),
-                    float(base),
-                    float(scale),
-                    edge_length,
-                    delta,
-                )
-                for left, right, base, scale in zip(
-                    lower,
-                    upper,
-                    squared_base,
-                    squared_scale,
-                    strict=True,
-                )
-            ],
-            dtype=np.float64,
-        )
+    r"""Return ``N_k = int tau^k (H^2 + L^2 tau^2)^(-1/2-s) d tau``, ``k < count``.
 
-    # A target in the planes of two faces, on the line of their common edge,
-    # has a zero base. The primitive of (L tau)^(2 delta) is then
-    # L^(2 delta) sign(tau) |tau|^(2 delta + 1) / (2 delta + 1); here
-    # delta = 1/2 - s, so 2 delta + 1 = 2 - 2s is positive and the primitive
-    # is continuous through tau = 0.
-    on_line = squared_base == 0.0
+    ``H^2`` is ``squared_base`` and the integral runs over
+    ``[lower, upper]``. ``N_0`` is a Gauss function, ``N_1`` is elementary,
+    and for ``k >= 2``
 
-    def primitive(tau: np.ndarray) -> np.ndarray:
-        powered = np.empty_like(tau)
-        base = squared_base[~on_line]
-        powered[~on_line] = (
-            tau[~on_line]
-            * base**delta
-            * hyp2f1(0.5, -delta, 1.5, -((edge_length * tau[~on_line]) ** 2) / base)
+    .. math::
+        L^2 (k - 2s) N_k = [\tau^{k-1} \sigma^{1/2-s}] - (k - 1) H^2 N_{k-2},
+        \qquad \sigma = H^2 + L^2 \tau^2 .
+    """
+    result = np.empty((count, lower.size), dtype=np.float64)
+    if count == 0 or lower.size == 0:
+        return result
+    base = np.sqrt(squared_base)
+    result[0] = (
+        _line_power_integral_many(
+            edge_length * lower,
+            edge_length * upper,
+            base,
+            0.5 + order,
+            tolerance=0.0,
         )
-        powered[on_line] = (
-            edge_length ** (2.0 * delta)
-            * np.sign(tau[on_line])
-            * np.abs(tau[on_line]) ** (2.0 * delta + 1.0)
-            / (2.0 * delta + 1.0)
+        / edge_length
+    )
+    if count == 1:
+        return result
+    lower_sigma = squared_base + (edge_length * lower) ** 2
+    upper_sigma = squared_base + (edge_length * upper) ** 2
+    # The difference of the two values of sigma, free of the common H^2. An
+    # end of the edge next to the target makes its sigma far smaller than the
+    # other one; the logarithm of their ratio is then taken directly.
+    increment = edge_length**2 * (upper - lower) * (upper + lower)
+    result[1] = (
+        _relative_power(lower_sigma, increment, 0.5 + order, total=upper_sigma)
+        / edge_length**2
+    )
+    if count == 2:
+        return result
+    smooth = edge_length * np.maximum(np.abs(lower), np.abs(upper)) <= (
+        _LINE_RECURRENCE_RATIO * base
+    )
+    if bool(np.any(smooth)):
+        nodes, weights = _unit_legendre(_LINE_RULE_COUNT)
+        tau = lower[smooth, None] + (upper[smooth] - lower[smooth])[:, None] * nodes
+        kernel = (
+            (squared_base[smooth, None] + (edge_length * tau) ** 2) ** (-0.5 - order)
+            * weights
+            * (upper[smooth] - lower[smooth])[:, None]
         )
-        shifted = tau * squared_scale**delta
-        return (powered - shifted) / (2.0 * delta)
+        for moment in range(2, count):
+            result[moment, smooth] = np.sum(tau**moment * kernel, axis=1)
+    rough = ~smooth
+    if bool(np.any(rough)):
+        lower_power = lower_sigma[rough] ** (0.5 - order)
+        upper_power = upper_sigma[rough] ** (0.5 - order)
+        for moment in range(2, count):
+            boundary = (
+                upper[rough] ** (moment - 1) * upper_power
+                - lower[rough] ** (moment - 1) * lower_power
+            )
+            result[moment, rough] = (
+                boundary
+                - (moment - 1) * squared_base[rough] * result[moment - 2, rough]
+            ) / (edge_length**2 * (moment - 2.0 * order))
+    return result
 
-    return primitive(upper) - primitive(lower)
+
+def _edge_power_integrals(
+    lower: np.ndarray,
+    upper: np.ndarray,
+    squared_base: np.ndarray,
+    edge_length: float,
+    order: float,
+    count: int,
+) -> np.ndarray:
+    r"""Return ``M_i = int (H^2 + L^2 tau^2)^(i-1/2-s) d tau``, ``1 <= i <= count``.
+
+    .. math::
+        (2i + 2 - 2s) M_{i+1} = [\tau \sigma^{i+1/2-s}] + (2i + 1 - 2s) H^2 M_i,
+        \qquad \sigma = H^2 + L^2 \tau^2 .
+
+    Both terms are positive for ``i >= 1``. For ``i = 0`` they are up to
+    ``s = 1/2``, and above it their cancellation grows like
+    ``1 / (2 - 2s)``; for larger orders ``M_1`` is taken from its own Gauss
+    function, which in turn fails for ``s`` just below 1/2.
+    """
+    result = np.empty((count, lower.size), dtype=np.float64)
+    if count == 0 or lower.size == 0:
+        return result
+    lower_sigma = squared_base + (edge_length * lower) ** 2
+    upper_sigma = squared_base + (edge_length * upper) ** 2
+    if order <= _POWER_RECURRENCE_ORDER:
+        previous = (
+            _line_power_integral_many(
+                edge_length * lower,
+                edge_length * upper,
+                np.sqrt(squared_base),
+                0.5 + order,
+                tolerance=0.0,
+            )
+            / edge_length
+        )
+        first = 0
+    else:
+        power = 0.5 - order
+
+        def primitive(tau: np.ndarray) -> np.ndarray:
+            return (
+                tau
+                * squared_base**power
+                * hyp2f1(0.5, -power, 1.5, -((edge_length * tau) ** 2) / squared_base)
+            )
+
+        previous = primitive(upper) - primitive(lower)
+        result[0] = previous
+        first = 1
+    for index in range(first, count):
+        exponent = index + 0.5 - order
+        boundary = upper * upper_sigma**exponent - lower * lower_sigma**exponent
+        previous = (
+            boundary + (2.0 * index + 1.0 - 2.0 * order) * squared_base * previous
+        ) / (2.0 * index + 2.0 - 2.0 * order)
+        result[index] = previous
+    return result
 
 
 def _automatic_appell_mask(
@@ -469,33 +591,54 @@ def _edge_geometry(
     normal: np.ndarray,
     projections: np.ndarray,
     tolerance: float = 0.0,
+    *,
+    vertex_offsets: np.ndarray | None = None,
 ) -> list[dict[str, np.ndarray | float]]:
     """Per-edge data of the projected targets, shared by both edge rules.
 
     A target within ``tolerance`` of the line of an edge is taken on that
     line, and one on the line within ``tolerance`` of an end of the edge at
     that end, as the face distance is for a target on the support.
+
+    ``vertex_offsets[k]`` holds the face vertex ``k`` minus the projected
+    targets, for a caller that has them more accurately than the difference
+    of the rounded ``projections``. Every quantity of an edge is taken from
+    its end nearer to the target, so that a target next to a vertex keeps the
+    relative accuracy of its small offset from that vertex.
     """
+    if vertex_offsets is None:
+        vertex_offsets = face[:, None, :] - projections[None, :, :]
     edges: list[dict[str, np.ndarray | float]] = []
-    for left, right in zip(face, np.roll(face, -1, axis=0), strict=True):
+    for index, (left, right) in enumerate(
+        zip(face, np.roll(face, -1, axis=0), strict=True)
+    ):
         edge = right - left
         edge_length = float(np.linalg.norm(edge))
-        left_relative = left[None, :] - projections
-        right_relative = right[None, :] - projections
-        edge_parameter = -(left_relative @ edge) / edge_length**2
+        left_relative = vertex_offsets[index]
+        right_relative = vertex_offsets[(index + 1) % len(face)]
+        lower = (left_relative @ edge) / edge_length**2
+        upper = (right_relative @ edge) / edge_length**2
+        nearer_left = -lower <= upper
+        edge_parameter = np.where(nearer_left, -lower, 1.0 - upper)
         signed_jacobians = np.einsum(
             "ij,j->i",
-            np.cross(left_relative, edge[None, :]),
+            np.cross(
+                np.where(nearer_left[:, None], left_relative, right_relative),
+                edge[None, :],
+            ),
             normal,
         )
         if tolerance > 0.0:
             on_line = np.abs(signed_jacobians) <= tolerance * edge_length
             signed_jacobians[on_line] = 0.0
-            for end in (0.0, 1.0):
-                at_end = on_line & (
-                    np.abs(edge_parameter - end) * edge_length <= tolerance
-                )
-                edge_parameter[at_end] = end
+            at_left = on_line & (np.abs(lower) * edge_length <= tolerance)
+            at_right = on_line & (np.abs(upper) * edge_length <= tolerance)
+            lower[at_left] = 0.0
+            upper[at_left] = 1.0
+            edge_parameter[at_left] = 0.0
+            lower[at_right] = -1.0
+            upper[at_right] = 0.0
+            edge_parameter[at_right] = 1.0
         # The angle that the edge subtends at the projected target. An edge
         # whose line holds the target has a zero Jacobian and contributes
         # nothing, as in the edge integrals.
@@ -514,8 +657,8 @@ def _edge_geometry(
                 "edge_length": edge_length,
                 "left_relative": left_relative,
                 "edge_parameter": edge_parameter,
-                "lower": -edge_parameter,
-                "upper": 1.0 - edge_parameter,
+                "lower": lower,
+                "upper": upper,
                 # From the Jacobian, so that a zero distance and a zero
                 # Jacobian always occur together.
                 "squared_distance_to_line": (signed_jacobians / edge_length) ** 2,
@@ -541,19 +684,35 @@ def _projected_turns(edges: list[dict[str, np.ndarray | float]]) -> np.ndarray:
     return np.where(whole, 2.0 * np.pi * turns, total)
 
 
-def _reduced_face_moments(
+@dataclass(frozen=True)
+class _FaceIntegrals:
+    """Integrals over one face that do not depend on the polynomial.
+
+    ``moments[i]`` is ``I_e`` with ``e = 3/2 + s - i``. ``lines[edge, k]`` is
+    ``N_k`` on that edge, and ``offsets[edge]`` is the signed distance from
+    the projected target to the line of the edge, over the edge length.
+    All have one entry per target as their last axis.
+    """
+
+    signed_distances: np.ndarray
+    moments: np.ndarray
+    lines: np.ndarray
+    offsets: np.ndarray
+
+
+def _reduced_face_integrals(
     face: np.ndarray,
     normal: np.ndarray,
     points: np.ndarray,
-    low_exponent: float,
-    high_exponent: float,
-    hessian: np.ndarray | None,
+    order: float,
     *,
+    moment_count: int = 2,
+    line_count: int = 0,
     tangent_count: int | None,
     face_tolerance: float = 0.0,
     finite_part_scale: float | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Face moments reduced to the edges of the face.
+) -> _FaceIntegrals:
+    r"""Face moments and line moments, reduced to the edges of the face.
 
     ``tangent_count`` selects Gauss-Legendre quadrature along the edges;
     ``None`` selects the closed Appell and Gauss primitives.
@@ -564,47 +723,55 @@ def _reduced_face_moments(
     the angle that the face subtends at the projected target: zero outside
     the face and one turn inside it. Near the plane of the face
     (``h -> 0``) the constant is far larger than the moment, so it is taken
-    out of every edge term and added once with the exact angle.
+    out of every edge term and added once with the exact angle. This is done
+    for ``e = 3/2 + s`` and ``e = 1/2 + s``. The moments with smaller ``e``
+    follow from
 
-    In the plane of the face (``h = 0``) the high moment is returned as zero:
-    the action multiplies it by ``h``. A target on the face itself then has
-    the exact low moment when it is finite, ``e < 1``. For ``e >= 1`` it
-    diverges like ``h^(2 delta)`` (``log h`` at ``e = 1``) times the angle;
+    .. math::
+        (2i - 1 - 2s) I_{3/2+s-i} = (2i - 3 - 2s) h^2 I_{5/2+s-i}
+        + \sum_{E} J_E \int_E (H^2 + L^2 \tau^2)^{i-3/2-s} \, d\tau,
+        \qquad i \ge 2,
+
+    with ``J_E`` the signed Jacobian of the edge.
+
+    In the plane of the face (``h = 0``) every moment but ``I_{1/2+s}`` is
+    returned as zero, and so are the line moments: the action multiplies
+    them by ``h``. A target on the face itself then has the exact
+    ``I_{1/2+s}`` when it is finite, ``s < 1/2``. For ``s >= 1/2`` it
+    diverges like ``h^(1-2s)`` (``log h`` at ``s = 1/2``) times the angle;
     with ``finite_part_scale`` set, such a target gets the finite part
     instead, with ``h^2`` replaced by ``finite_part_scale`` in that term. The
     divergent parts of the faces through a support point cancel in the action
     exactly when its pointwise value is finite, and a common scale makes the
     finite parts cancel with them.
     """
-    signed_distances = (face[0] - points) @ normal
+    low_exponent = 0.5 + order
+    high_exponent = 1.5 + order
+    # The face distance from the vertex nearest to the target, and the
+    # vertices relative to the projected target without passing through its
+    # rounded position: next to a vertex both keep the relative accuracy of
+    # the small offset of the target from that vertex.
+    vertex_offsets = face[:, None, :] - points[None, :, :]
+    nearest = np.argmin(
+        np.einsum("kij,kij->ki", vertex_offsets, vertex_offsets), axis=0
+    )
+    signed_distances = (
+        np.take_along_axis(vertex_offsets, nearest[None, :, None], axis=0)[0] @ normal
+    )
     # A target on the support up to the tolerance of its classification is
     # evaluated in the plane of the face, where the action takes its limit.
     signed_distances[np.abs(signed_distances) <= face_tolerance] = 0.0
     coplanar = signed_distances == 0.0
-    # Quadrature evaluates the second radial moment, which treats the face
-    # plane separately; it takes the coplanar and other targets apart.
-    if tangent_count is not None and bool(np.any(coplanar) and np.any(~coplanar)):
-        low_total = np.zeros(points.shape[0], dtype=np.float64)
-        high_total = np.zeros(points.shape[0], dtype=np.float64)
-        hessian_total = np.zeros(points.shape[0], dtype=np.float64)
-        for selected in (coplanar, ~coplanar):
-            low, high, hessian_values = _reduced_face_moments(
-                face,
-                normal,
-                points[selected],
-                low_exponent,
-                high_exponent,
-                hessian,
-                tangent_count=tangent_count,
-                face_tolerance=face_tolerance,
-                finite_part_scale=finite_part_scale,
-            )
-            low_total[selected] = low
-            high_total[selected] = high
-            hessian_total[selected] = hessian_values
-        return low_total, high_total, hessian_total
-    projections = points + signed_distances[:, None] * normal[None, :]
-    edges = _edge_geometry(face, normal, projections, face_tolerance)
+    off_plane = ~coplanar
+    offset_to_plane = signed_distances[:, None] * normal[None, :]
+    projections = points + offset_to_plane
+    edges = _edge_geometry(
+        face,
+        normal,
+        projections,
+        face_tolerance,
+        vertex_offsets=vertex_offsets - offset_to_plane[None, :, :],
+    )
     turns = _projected_turns(edges)
 
     squared_face_distances = signed_distances**2
@@ -613,24 +780,23 @@ def _reduced_face_moments(
     high_shift = _radial_shift(squared_face_distances, face_scale, high_exponent)
     low_total = np.zeros(points.shape[0], dtype=np.float64)
     high_total = np.zeros(points.shape[0], dtype=np.float64)
-    hessian_total = np.zeros(points.shape[0], dtype=np.float64)
-    tangential_hessian_total = np.zeros(points.shape[0], dtype=np.float64)
-    hessian_normal = hessian @ normal if hessian is not None else None
-    quadratic_constants = (
-        signed_distances * float(np.dot(normal, hessian_normal))
-        if hessian_normal is not None
-        else None
-    )
+    power_count = max(moment_count - 2, 0)
+    power_totals = np.zeros((power_count, points.shape[0]), dtype=np.float64)
+    lines = np.zeros((len(edges), line_count, points.shape[0]), dtype=np.float64)
+    offsets = np.empty((len(edges), points.shape[0]), dtype=np.float64)
+    needs_lines = bool(line_count or power_count) and bool(np.any(off_plane))
 
-    for edge in edges:
+    for edge_index, edge in enumerate(edges):
         edge_length = float(edge["edge_length"])
         lower = np.asarray(edge["lower"])
         upper = np.asarray(edge["upper"])
         squared_distance_to_line = np.asarray(edge["squared_distance_to_line"])
         signed_jacobians = np.asarray(edge["signed_jacobians"])
         angles = np.asarray(edge["angles"])
+        offsets[edge_index] = signed_jacobians / edge_length**2
+        squared_base = squared_face_distances + squared_distance_to_line
         if tangent_count is None:
-            low_total += _edge_moment_many(
+            edge_low, edge_high = _edge_moments_many(
                 lower,
                 upper,
                 squared_distance_to_line,
@@ -638,43 +804,52 @@ def _reduced_face_moments(
                 signed_jacobians,
                 angles,
                 edge_length,
-                low_exponent,
+                order,
                 low_shift,
             )
-            high_total += _edge_moment_many(
-                lower,
-                upper,
-                squared_distance_to_line,
-                squared_face_distances,
-                signed_jacobians,
-                angles,
-                edge_length,
-                high_exponent,
-                high_shift,
-            )
-            if hessian_normal is not None:
-                tangent = np.asarray(edge["edge"]) / edge_length
-                conormal = np.cross(tangent, normal)
-                tangential_hessian_total += (
-                    edge_length
-                    * float(np.dot(hessian_normal, conormal))
-                    * _shifted_edge_power_integral_many(
-                        lower,
-                        upper,
-                        squared_face_distances + squared_distance_to_line,
-                        squared_face_distances + face_scale,
-                        edge_length,
-                        low_exponent,
-                    )
+            low_total += edge_low
+            high_total += edge_high
+            if needs_lines:
+                lines[edge_index][:, off_plane] = _edge_line_moments(
+                    lower[off_plane],
+                    upper[off_plane],
+                    squared_base[off_plane],
+                    edge_length,
+                    order,
+                    line_count,
+                )
+                power_totals[:, off_plane] += signed_jacobians[
+                    off_plane
+                ] * _edge_power_integrals(
+                    lower[off_plane],
+                    upper[off_plane],
+                    squared_base[off_plane],
+                    edge_length,
+                    order,
+                    power_count,
                 )
             continue
 
+        nodes, weights = _unit_legendre(tangent_count)
+        offsets_to_foot = nodes[None, :] - np.asarray(edge["edge_parameter"])[:, None]
+        if needs_lines:
+            line_sigma = (
+                squared_base[off_plane, None]
+                + (edge_length * offsets_to_foot[off_plane]) ** 2
+            )
+            kernel = line_sigma ** (-0.5 - order) * weights
+            for moment in range(line_count):
+                lines[edge_index, moment, off_plane] = np.sum(
+                    offsets_to_foot[off_plane] ** moment * kernel, axis=1
+                )
+            for index in range(power_count):
+                power_totals[index, off_plane] += signed_jacobians[off_plane] * (
+                    line_sigma ** (index + 0.5 - order) @ weights
+                )
         active = signed_jacobians != 0.0
         if not bool(np.any(active)):
             continue
-        nodes, weights = _unit_legendre(tangent_count)
-        offsets = nodes[None, :] - np.asarray(edge["edge_parameter"])[:, None]
-        increments = (edge_length * offsets[active]) ** 2
+        increments = (edge_length * offsets_to_foot[active]) ** 2
         line_d2 = squared_distance_to_line[active]
         h2 = squared_face_distances[active]
         squared_radius = line_d2[:, None] + increments
@@ -707,28 +882,6 @@ def _reduced_face_moments(
         high_total[active] += (
             jacobians * (high_smooth @ weights) + high_foot * edge_angles
         )
-        if hessian_normal is not None:
-            assert quadratic_constants is not None
-            vectors = (
-                np.asarray(edge["left_relative"])[active][:, None, :]
-                + nodes[None, :, None] * np.asarray(edge["edge"])[None, None, :]
-            )
-            quadratic_linear = np.einsum("ijk,k->ij", vectors, hessian_normal)
-            second_radial = _radial_moment(
-                np.einsum("ijk,ijk->ij", vectors, vectors),
-                signed_distances[active],
-                low_exponent,
-                2,
-            )
-            constants = quadratic_constants[active]
-            hessian_total[active] += (
-                jacobians
-                * (
-                    (constants[:, None] * low_smooth + quadratic_linear * second_radial)
-                    @ weights
-                )
-                + constants * low_foot * edge_angles
-            )
 
     # The reference constant enters once, with the exact angle; outside the
     # face the angle is zero and the constant, infinite on the plane, drops.
@@ -752,133 +905,272 @@ def _reduced_face_moments(
             )
         low_total[enclosed] -= low_constant * turns[enclosed]
         high_total[enclosed] -= high_constant * turns[enclosed]
-        if tangent_count is not None and quadratic_constants is not None:
-            hessian_total[enclosed] -= np.where(
-                quadratic_constants[enclosed] == 0.0,
-                0.0,
-                quadratic_constants[enclosed] * low_constant * turns[enclosed],
-            )
     high_total[coplanar] = 0.0
-    if tangent_count is None and hessian_normal is not None:
-        normal_component = float(np.dot(normal, hessian_normal))
-        hessian_total = (
-            signed_distances * normal_component * low_total + tangential_hessian_total
-        )
-    return low_total, high_total, hessian_total
+
+    moments = np.zeros((max(moment_count, 2), points.shape[0]), dtype=np.float64)
+    moments[0] = high_total
+    moments[1] = low_total
+    for index in range(2, moment_count):
+        moments[index, off_plane] = (
+            (2.0 * index - 3.0 - 2.0 * order)
+            * squared_face_distances[off_plane]
+            * moments[index - 1, off_plane]
+            + power_totals[index - 2, off_plane]
+        ) / (2.0 * index - 1.0 - 2.0 * order)
+    return _FaceIntegrals(signed_distances, moments, lines, offsets)
 
 
-def _face_moments_appell_many(
+def _face_integrals_many(
     face: np.ndarray,
     normal: np.ndarray,
     points: np.ndarray,
-    low_exponent: float,
-    high_exponent: float,
-    hessian: np.ndarray | None,
+    order: float,
     *,
-    face_tolerance: float = 0.0,
-    finite_part_scale: float | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Face moments reduced analytically to Appell and Gauss functions."""
-    return _reduced_face_moments(
-        face,
-        normal,
-        points,
-        low_exponent,
-        high_exponent,
-        hessian,
-        tangent_count=None,
-        face_tolerance=face_tolerance,
-        finite_part_scale=finite_part_scale,
-    )
-
-
-def _face_moments_many(
-    face: np.ndarray,
-    normal: np.ndarray,
-    points: np.ndarray,
-    low_exponent: float,
-    high_exponent: float,
-    hessian: np.ndarray | None,
-    *,
+    moment_count: int = 2,
+    line_count: int = 0,
     tangent_count: int = 16,
     edge_evaluation: _EdgeEvaluation = "appell",
     face_tolerance: float = 0.0,
     finite_part_scale: float | None = None,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Vectorized face moments for interior or exterior target points."""
+) -> _FaceIntegrals:
+    """Vectorized face integrals for interior or exterior target points."""
     edge_evaluation = _validate_edge_evaluation(edge_evaluation)
-    if edge_evaluation == "automatic":
-        appell = _automatic_appell_mask(face, normal, points)
-        if bool(np.all(appell)):
-            return _face_moments_appell_many(
-                face,
-                normal,
-                points,
-                low_exponent,
-                high_exponent,
-                hessian,
-                face_tolerance=face_tolerance,
-                finite_part_scale=finite_part_scale,
-            )
-        if not bool(np.any(appell)):
-            return _face_moments_many(
-                face,
-                normal,
-                points,
-                low_exponent,
-                high_exponent,
-                hessian,
-                tangent_count=tangent_count,
-                edge_evaluation="quadrature",
-                face_tolerance=face_tolerance,
-                finite_part_scale=finite_part_scale,
-            )
-        low_total = np.empty(points.shape[0], dtype=np.float64)
-        high_total = np.empty(points.shape[0], dtype=np.float64)
-        hessian_total = np.empty(points.shape[0], dtype=np.float64)
-        selections: tuple[tuple[np.ndarray, _EdgeEvaluation], ...] = (
-            (appell, "appell"),
-            (~appell, "quadrature"),
-        )
-        for selected, method in selections:
-            low, high, hessian_values = _face_moments_many(
-                face,
-                normal,
-                points[selected],
-                low_exponent,
-                high_exponent,
-                hessian,
-                tangent_count=tangent_count,
-                edge_evaluation=method,
-                face_tolerance=face_tolerance,
-                finite_part_scale=finite_part_scale,
-            )
-            low_total[selected] = low
-            high_total[selected] = high
-            hessian_total[selected] = hessian_values
-        return low_total, high_total, hessian_total
-    if edge_evaluation == "appell":
-        return _face_moments_appell_many(
+
+    def reduced(selected: np.ndarray | slice, count: int | None) -> _FaceIntegrals:
+        return _reduced_face_integrals(
             face,
             normal,
-            points,
-            low_exponent,
-            high_exponent,
-            hessian,
+            points[selected],
+            order,
+            moment_count=moment_count,
+            line_count=line_count,
+            tangent_count=count,
             face_tolerance=face_tolerance,
             finite_part_scale=finite_part_scale,
         )
-    return _reduced_face_moments(
-        face,
-        normal,
-        points,
-        low_exponent,
-        high_exponent,
-        hessian,
-        tangent_count=tangent_count,
-        face_tolerance=face_tolerance,
-        finite_part_scale=finite_part_scale,
-    )
+
+    if edge_evaluation == "appell":
+        return reduced(slice(None), None)
+    if edge_evaluation == "quadrature":
+        return reduced(slice(None), tangent_count)
+    appell = _automatic_appell_mask(face, normal, points)
+    if bool(np.all(appell)):
+        return reduced(slice(None), None)
+    if not bool(np.any(appell)):
+        return reduced(slice(None), tangent_count)
+    near = reduced(appell, None)
+    far = reduced(~appell, tangent_count)
+    merged = []
+    for near_values, far_values in (
+        (near.signed_distances, far.signed_distances),
+        (near.moments, far.moments),
+        (near.lines, far.lines),
+        (near.offsets, far.offsets),
+    ):
+        values = np.empty((*near_values.shape[:-1], points.shape[0]), dtype=np.float64)
+        values[..., appell] = near_values
+        values[..., ~appell] = far_values
+        merged.append(values)
+    return _FaceIntegrals(*merged)
+
+
+@cache
+def _complex_conversion(degree: int) -> np.ndarray:
+    """Matrix from the monomials ``x^a y^(j-a)`` to ``w^r conj(w)^(j-r)``.
+
+    ``w = x + i y``. Row ``r`` and column ``a`` hold the coefficient of
+    ``w^r conj(w)^(j-r)`` in ``x^a y^(j-a)``, with ``j = degree``.
+    """
+    matrix = np.zeros((degree + 1, degree + 1), dtype=np.complex128)
+    for first in range(degree + 1):
+        second = degree - first
+        scale = 0.5**first * (0.5 / 1j) ** second
+        for from_first in range(first + 1):
+            for from_second in range(second + 1):
+                matrix[from_first + from_second, first] += (
+                    scale
+                    * comb(first, from_first)
+                    * comb(second, from_second)
+                    * (-1.0) ** (second - from_second)
+                )
+    matrix.setflags(write=False)
+    return matrix
+
+
+@cache
+def _edge_expansion(degree: int) -> np.ndarray:
+    """Coefficients of ``(tau - i beta)^r (tau + i beta)^(j-r)``.
+
+    Entry ``[r, k]`` multiplies ``tau^k beta^(j-k)``, with ``j = degree``.
+    """
+    matrix = np.zeros((degree + 1, degree + 1), dtype=np.complex128)
+    for positive in range(degree + 1):
+        negative = degree - positive
+        for from_positive in range(positive + 1):
+            for from_negative in range(negative + 1):
+                matrix[positive, from_positive + from_negative] += (
+                    comb(positive, from_positive)
+                    * comb(negative, from_negative)
+                    * (-1j) ** (positive - from_positive)
+                    * 1j ** (negative - from_negative)
+                )
+    matrix.setflags(write=False)
+    return matrix
+
+
+def _face_frame(face: np.ndarray, normal: np.ndarray) -> np.ndarray:
+    """Orthonormal frame of a face: two tangents and the normal, as columns."""
+    first = face[1] - face[0]
+    first = first / np.linalg.norm(first)
+    return np.column_stack((first, np.cross(normal, first), normal))
+
+
+def _weighted_tangential_parts(
+    taylor: list[np.ndarray],
+    frame: np.ndarray,
+    signed_distances: np.ndarray,
+    order: float,
+) -> list[np.ndarray]:
+    r"""Tangential parts of the Taylor terms of degree two and higher.
+
+    Entry ``j`` holds the coefficients of
+    ``sum_{m >= 2} q_{m,j}(u) / (m - 2s)`` in the monomials ``x^a y^(j-a)``
+    of the tangential coordinates of the frame, where ``q_{m,j}`` is the
+    part of ``Q_m(h n + u)`` of degree ``j`` in ``u``.
+    """
+    degree = len(taylor) - 1
+    substitutions = frame_substitutions(frame, degree)
+    rotated = {
+        total: taylor[total] @ substitutions[total].T for total in range(2, degree + 1)
+    }
+    parts = []
+    for tangential in range(degree + 1):
+        shape = (*np.broadcast_shapes(taylor[0].shape[:2], (1, signed_distances.size)),)
+        part = np.zeros((*shape, tangential + 1), dtype=np.float64)
+        for normal_power in range(max(0, 2 - tangential), degree - tangential + 1):
+            total = tangential + normal_power
+            index = exponent_index(3, total)
+            columns = [
+                index[(first, tangential - first, normal_power)]
+                for first in range(tangential + 1)
+            ]
+            weight = signed_distances**normal_power / (total - 2.0 * order)
+            part += rotated[total][:, :, columns] * weight[None, :, None]
+        parts.append(part)
+    return parts
+
+
+def _tetrahedron_actions_many_unchecked(
+    geometry: TetrahedronGeometry,
+    polynomials: tuple[SimplexPolynomial, ...],
+    points: np.ndarray,
+    order: float,
+    *,
+    edge_evaluation: _EdgeEvaluation = "appell",
+    face_tolerance: float = 0.0,
+    finite_part_scale: float | None = None,
+) -> np.ndarray:
+    r"""Evaluate several polynomials on one tetrahedron, one row each.
+
+    With ``Q_m`` the Taylor terms at the target and ``I_e``, ``N_k`` the
+    integrals of :class:`_FaceIntegrals`,
+
+    .. math::
+        (-\Delta)^s (P 1_T) = C_{3,s} \sum_F \Bigl\{
+        \frac{P h I_{3/2+s}}{2s} + \frac{(n \cdot \nabla P) I_{1/2+s}}{1+2s}
+        - h \Bigl[ \sum_{j\ \mathrm{even}} c_j R_j
+        - \frac{1}{1+2s} \sum_{E} \sum_{k \ge 1} k \varphi_k N_{k-1} \Bigr]
+        \Bigr\}.
+
+    Here ``c_j`` is the mean over the unit circle of the tangential part of
+    degree ``j`` of ``sum_{m >= 2} Q_m(h n + u) / (m - 2s)``,
+    ``R_j = int_F |u|^j (h^2 + |u|^2)^(-3/2-s) dA`` is a combination of the
+    ``I_e``, and ``varphi_k`` are the coefficients in the edge parameter of
+    the angular potential of the rest. The terms of degree zero and one are
+    regular at ``s = 1/2``. The integrals depend on the tetrahedron and the
+    targets only, so they are computed once for all polynomials.
+    """
+    degree = max(polynomial.degree for polynomial in polynomials)
+    taylor = taylor_terms(polynomials, points)
+    values_at_points = taylor[0][:, :, 0]
+    gradients = taylor[1] if degree >= 1 else None
+    beta = 1.0 + 2.0 * order
+    moment_count = max(degree // 2 + 1, 2)
+    line_count = degree if degree >= 2 else 0
+    result = np.zeros((len(polynomials), points.shape[0]), dtype=np.float64)
+    high_boundary = np.zeros(points.shape[0], dtype=np.float64)
+    for face, normal in zip(geometry.faces, geometry.face_normals, strict=True):
+        integrals = _face_integrals_many(
+            face,
+            normal,
+            points,
+            order,
+            moment_count=moment_count,
+            line_count=line_count,
+            edge_evaluation=edge_evaluation,
+            face_tolerance=face_tolerance,
+            finite_part_scale=finite_part_scale,
+        )
+        signed_distances = integrals.signed_distances
+        high_boundary += signed_distances * integrals.moments[0]
+        if gradients is not None:
+            result += (gradients @ normal) * integrals.moments[1][None, :] / beta
+        if degree < 2:
+            continue
+        off_plane = signed_distances != 0.0
+        if not bool(np.any(off_plane)):
+            continue
+        frame = _face_frame(face, normal)
+        parts = _weighted_tangential_parts(taylor, frame, signed_distances, order)
+        squared_distances = signed_distances**2
+        higher = np.zeros_like(result)
+        for tangential in range(0, degree + 1, 2):
+            half = tangential // 2
+            mean = (parts[tangential] @ _complex_conversion(tangential)[half]).real
+            radial = np.zeros(points.shape[0], dtype=np.float64)
+            # In the plane of the face these terms vanish with h, whatever
+            # the moments are there.
+            radial[off_plane] = sum(
+                comb(half, index)
+                * (-squared_distances[off_plane]) ** (half - index)
+                * integrals.moments[index, off_plane]
+                for index in range(half + 1)
+            )
+            higher += mean * radial[None, :]
+        angular = np.zeros_like(result)
+        for edge_index, (left, right) in enumerate(
+            zip(face, np.roll(face, -1, axis=0), strict=True)
+        ):
+            edge = (right - left) @ frame[:, :2]
+            edge_length = float(np.hypot(edge[0], edge[1]))
+            direction = complex(edge[0], edge[1]) / edge_length
+            offset = integrals.offsets[edge_index]
+            for tangential in range(1, degree + 1):
+                upper = range(tangential // 2 + 1, tangential + 1)
+                conversion = _complex_conversion(tangential)
+                expansion = _edge_expansion(tangential)
+                for power in range(1, tangential + 1):
+                    # Coefficient of tau^power in the angular potential along
+                    # the edge, as a real functional of the tangential part.
+                    functional = 2.0 * sum(
+                        conversion[positive]
+                        * edge_length**tangential
+                        * direction ** (2 * positive - tangential)
+                        * expansion[positive, power]
+                        / (1j * (2 * positive - tangential))
+                        for positive in upper
+                    )
+                    angular += (
+                        power
+                        * (parts[tangential] @ functional.real)
+                        * (
+                            offset ** (tangential - power)
+                            * integrals.lines[edge_index, power - 1]
+                        )[None, :]
+                    )
+        result -= signed_distances[None, :] * (higher - angular / beta)
+    result += values_at_points * high_boundary[None, :] / (2.0 * order)
+    return riesz_normalization(3, order) * result
 
 
 def _tetrahedron_piece_action_many_unchecked(
@@ -893,110 +1185,15 @@ def _tetrahedron_piece_action_many_unchecked(
     geometry = piece.geometry
     if not isinstance(geometry, TetrahedronGeometry):
         raise TypeError("tetrahedron action requires TetrahedronGeometry")
-    polynomial = piece.polynomial
-    values_at_points = polynomial.constant + points @ polynomial.gradient
-    if isinstance(polynomial, QuadraticPolynomial):
-        values_at_points = values_at_points + 0.5 * np.einsum(
-            "ij,jk,ik->i",
-            points,
-            polynomial.hessian,
-            points,
-        )
-        gradients = polynomial.gradient[None, :] + points @ polynomial.hessian
-        hessian = polynomial.hessian
-    else:
-        gradients = np.broadcast_to(polynomial.gradient, points.shape)
-        hessian = None
-    beta = 1.0 + 2.0 * order
-    low_exponent = 0.5 * beta
-    high_exponent = 0.5 * (3.0 + 2.0 * order)
-    high_boundary = np.zeros(points.shape[0], dtype=np.float64)
-    gradient_boundary = np.zeros(points.shape[0], dtype=np.float64)
-    hessian_boundary = np.zeros(points.shape[0], dtype=np.float64)
-    trace_boundary = np.zeros(points.shape[0], dtype=np.float64)
-    for face, normal in zip(
-        geometry.faces,
-        geometry.face_normals,
-        strict=True,
-    ):
-        signed_distances = (face[0] - points) @ normal
-        signed_distances[np.abs(signed_distances) <= face_tolerance] = 0.0
-        low, high, hessian_moment = _face_moments_many(
-            face,
-            normal,
-            points,
-            low_exponent,
-            high_exponent,
-            hessian,
-            edge_evaluation=edge_evaluation,
-            face_tolerance=face_tolerance,
-            finite_part_scale=finite_part_scale,
-        )
-        high_boundary += signed_distances * high
-        gradient_boundary += (gradients @ normal) * low
-        trace_boundary += signed_distances * low
-        hessian_boundary += hessian_moment
-
-    result = values_at_points * high_boundary / (2.0 * order) + gradient_boundary / beta
-    if hessian is not None:
-        result += hessian_boundary / (2.0 * beta)
-        result -= (
-            float(np.trace(hessian)) * trace_boundary / (4.0 * beta * (1.0 - order))
-        )
-    return riesz_normalization(3, order) * result
-
-
-def _tetrahedron_actions_many_unchecked(
-    geometry: TetrahedronGeometry,
-    polynomials: tuple[AffinePolynomial | QuadraticPolynomial, ...],
-    points: np.ndarray,
-    order: float,
-    *,
-    edge_evaluation: _EdgeEvaluation = "appell",
-) -> np.ndarray:
-    """Evaluate several polynomials on one tetrahedron, one row each.
-
-    For affine polynomials the face moments depend on the tetrahedron and
-    the targets only, and the action is linear in the polynomial, so they
-    are computed once. A quadratic needs its own Hessian moments and is
-    evaluated alone.
-    """
-    if any(isinstance(polynomial, QuadraticPolynomial) for polynomial in polynomials):
-        return np.array(
-            [
-                _tetrahedron_piece_action_many_unchecked(
-                    SimplexPiece(geometry, polynomial),
-                    points,
-                    order,
-                    edge_evaluation=edge_evaluation,
-                )
-                for polynomial in polynomials
-            ]
-        )
-    constants = np.array([polynomial.constant for polynomial in polynomials])
-    gradients = np.array([polynomial.gradient for polynomial in polynomials])
-    values_at_points = constants[:, None] + gradients @ points.T
-    beta = 1.0 + 2.0 * order
-    low_exponent = 0.5 * beta
-    high_exponent = 0.5 * (3.0 + 2.0 * order)
-    high_boundary = np.zeros(points.shape[0], dtype=np.float64)
-    gradient_boundary = np.zeros((len(polynomials), points.shape[0]))
-    for face, normal in zip(geometry.faces, geometry.face_normals, strict=True):
-        signed_distances = (face[0] - points) @ normal
-        low, high, _ = _face_moments_many(
-            face,
-            normal,
-            points,
-            low_exponent,
-            high_exponent,
-            None,
-            edge_evaluation=edge_evaluation,
-        )
-        high_boundary += signed_distances * high
-        gradient_boundary += (gradients @ normal)[:, None] * low[None, :]
-    result = values_at_points * high_boundary[None, :] / (2.0 * order)
-    result += gradient_boundary / beta
-    return riesz_normalization(3, order) * result
+    return _tetrahedron_actions_many_unchecked(
+        geometry,
+        (piece.polynomial,),
+        points,
+        order,
+        edge_evaluation=edge_evaluation,
+        face_tolerance=face_tolerance,
+        finite_part_scale=finite_part_scale,
+    )[0]
 
 
 def _tetrahedron_piece_action(
@@ -1013,6 +1210,8 @@ def _tetrahedron_piece_action(
     on_support = classification in {"face", "edge", "vertex"}
     if on_support:
         _check_support_point((piece,), (classification,), point, order)
+    if _uses_quadrature(geometry, point, classification):
+        return float(_far_action_many(piece, point[None, :], order)[0])
 
     return float(
         _tetrahedron_piece_action_many_unchecked(
@@ -1081,16 +1280,42 @@ def _support_cone_flux(
 
 def tetrahedron_action(
     geometry: TetrahedronGeometry,
-    polynomial: AffinePolynomial | QuadraticPolynomial,
+    polynomial: SimplexPolynomial,
     point: object,
     order: float,
 ) -> float:
-    """Fractional Laplacian of one zero-extended tetrahedron polynomial."""
+    """Fractional Laplacian of a polynomial on a tetrahedron at one point.
+
+    Boundary formulas give the action near the tetrahedron, and Gauss quadrature
+    over the tetrahedron beyond 0.4 diameters from it.
+
+    Parameters
+    ----------
+    geometry : TetrahedronGeometry
+        The tetrahedron.
+    polynomial : MonomialPolynomial, AffinePolynomial or QuadraticPolynomial
+        The polynomial, of any degree, in the physical coordinates. It is
+        extended by zero outside the tetrahedron.
+    point : array_like
+        The target, three coordinates.
+    order : float
+        The order :math:`s`, with :math:`0 < s < 1`.
+
+    Returns
+    -------
+    float
+        The value of the action.
+
+    Raises
+    ------
+    SingularPointError
+        If a target lies on the boundary and the action diverges there.
+    """
     order = _validate_order(order)
     x = np.asarray(point, dtype=np.float64)
     if x.shape != (3,) or not np.all(np.isfinite(x)):
         raise ValueError("point must be a finite vector of length 3")
-    if polynomial.gradient.shape != (3,):
+    if polynomial.dimension != 3:
         raise ValueError("tetrahedron polynomial must be three-dimensional")
     return _tetrahedron_piece_action(
         SimplexPiece(geometry, polynomial),
@@ -1101,34 +1326,60 @@ def tetrahedron_action(
 
 def tetrahedron_action_many(
     geometry: TetrahedronGeometry,
-    polynomial: AffinePolynomial | QuadraticPolynomial,
+    polynomial: SimplexPolynomial,
     points: object,
     order: float,
 ) -> np.ndarray:
-    """Evaluate a tetrahedron-supported polynomial over target points."""
+    """Fractional Laplacian of a polynomial on a tetrahedron at many points.
+
+    Boundary formulas give the action near the tetrahedron, and Gauss quadrature
+    over the tetrahedron beyond 0.4 diameters from it.
+
+    Parameters
+    ----------
+    geometry : TetrahedronGeometry
+        The tetrahedron.
+    polynomial : MonomialPolynomial, AffinePolynomial or QuadraticPolynomial
+        The polynomial, of any degree, in the physical coordinates. It is
+        extended by zero outside the tetrahedron.
+    points : array_like
+        The targets, with shape ``(num_points, 3)``.
+    order : float
+        The order :math:`s`, with :math:`0 < s < 1`.
+
+    Returns
+    -------
+    numpy.ndarray
+        One value for each target.
+
+    Raises
+    ------
+    SingularPointError
+        If a target lies on the boundary and the action diverges there.
+    """
     targets = np.asarray(points, dtype=np.float64)
     if targets.ndim != 2 or targets.shape[1] != 3 or not np.all(np.isfinite(targets)):
         raise ValueError("points must be a finite array with shape (num_points, 3)")
-    if polynomial.gradient.shape != (3,):
+    if polynomial.dimension != 3:
         raise ValueError("tetrahedron polynomial must be three-dimensional")
-    for point in targets:
-        classification = geometry.classify(point)
-        if classification in {"face", "edge", "vertex"}:
-            return np.fromiter(
-                (
-                    tetrahedron_action(
-                        geometry,
-                        polynomial,
-                        item,
-                        order,
-                    )
-                    for item in targets
-                ),
-                dtype=np.float64,
-                count=targets.shape[0],
-            )
-    return _tetrahedron_piece_action_many_unchecked(
-        SimplexPiece(geometry, polynomial),
-        targets,
-        _validate_order(order),
+    order = _validate_order(order)
+    piece = SimplexPiece(geometry, polynomial)
+    classifications = [geometry.classify(point) for point in targets]
+    support = np.array([c in {"face", "edge", "vertex"} for c in classifications], bool)
+    far = np.array(
+        [
+            _uses_quadrature(geometry, point, classification)
+            for point, classification in zip(targets, classifications, strict=True)
+        ],
+        bool,
     )
+    regular = ~(support | far)
+    result = np.empty(targets.shape[0], dtype=np.float64)
+    result[support] = [
+        _tetrahedron_piece_action(piece, point, order) for point in targets[support]
+    ]
+    result[far] = _far_action_many(piece, targets[far], order)
+    result[regular] = _tetrahedron_piece_action_many_unchecked(
+        piece, targets[regular], order
+    )
+    return result

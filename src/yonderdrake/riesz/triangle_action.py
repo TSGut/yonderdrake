@@ -1,9 +1,19 @@
-"""Exact boundary formula for triangle-supported quadratic polynomials."""
+"""Boundary-reduced action for triangle-supported polynomials.
+
+For a target ``z`` away from the boundary and the homogeneous Taylor terms
+``Q_m`` of the polynomial at ``z``, the divergence theorem reduces the
+action to the edges. On an edge with tangent ``t``, outward normal ``n`` and
+signed distance ``h``, the term of degree ``m`` is ``h`` times a combination
+of the edge moments ``X_j = int x^j (h^2 + x^2)^(-1-s) dx`` with the
+coefficients of ``Q_m(h n + x t)``. The moments do not depend on the
+polynomial, so all polynomials on one triangle share them.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import cache
 from math import gamma, isfinite, pi
 from typing import Literal
 
@@ -11,6 +21,36 @@ import numpy as np
 from scipy.special import hyp2f1
 
 from yonderdrake.riesz.geometry import SimplexGeometry, TriangleGeometry
+from yonderdrake.riesz.polynomial import (
+    AffinePolynomial,
+    MonomialPolynomial,
+    QuadraticPolynomial,
+    SimplexPolynomial,
+    combine_polynomials,
+    frame_substitutions,
+    polynomial_values,
+    rounding_scale,
+    taylor_terms,
+)
+
+__all__ = [
+    "AffinePolynomial",
+    "MonomialPolynomial",
+    "QuadraticPolynomial",
+    "SimplexPiece",
+    "SimplexPolynomial",
+    "SingularPointError",
+    "combine_polynomials",
+    "line_power_integral",
+    "piecewise_affine_action",
+    "riesz_normalization",
+    "riesz_normalization_2d",
+    "triangle_action",
+    "triangle_action_many",
+    "triangle_affine_action",
+    "triangle_affine_action_many",
+    "triangle_quadratic_action",
+]
 
 _SUPPORT_CLASSES = frozenset({"face", "edge", "vertex"})
 _CLOSURE_CLASSES = _SUPPORT_CLASSES | {"inside"}
@@ -19,135 +59,13 @@ _FULL_ANGLE_TOLERANCE = 1.0e-9
 
 
 class SingularPointError(ValueError):
-    """The classical pointwise action diverges at this support interface."""
-
-
-@dataclass(frozen=True)
-class AffinePolynomial:
-    """The physical polynomial ``constant + gradient dot x``."""
-
-    constant: float
-    gradient: np.ndarray
-
-    def __post_init__(self) -> None:
-        gradient = np.asarray(self.gradient, dtype=np.float64)
-        if gradient.shape not in {(2,), (3,)} or not np.all(np.isfinite(gradient)):
-            raise ValueError("gradient must be a finite vector of length 2 or 3")
-        if not isfinite(float(self.constant)):
-            raise ValueError("constant must be finite")
-        gradient = gradient.copy()
-        gradient.setflags(write=False)
-        object.__setattr__(self, "constant", float(self.constant))
-        object.__setattr__(self, "gradient", gradient)
-
-    def __call__(self, point: object) -> float:
-        return float(self.constant + np.dot(self.gradient, point))
-
-    def gradient_at(self, point: object) -> np.ndarray:
-        return self.gradient
-
-
-@dataclass(frozen=True)
-class QuadraticPolynomial:
-    """The physical polynomial ``c + g.x + x.H.x/2``."""
-
-    constant: float
-    gradient: np.ndarray
-    hessian: np.ndarray
-
-    def __post_init__(self) -> None:
-        gradient = np.asarray(self.gradient, dtype=np.float64)
-        hessian = np.asarray(self.hessian, dtype=np.float64)
-        if gradient.shape not in {(2,), (3,)} or not np.all(np.isfinite(gradient)):
-            raise ValueError("gradient must be a finite vector of length 2 or 3")
-        dimension = gradient.size
-        if hessian.shape != (dimension, dimension) or not np.all(np.isfinite(hessian)):
-            raise ValueError(
-                "hessian must be a finite square matrix matching the gradient"
-            )
-        if not np.allclose(hessian, hessian.T, rtol=0.0, atol=1.0e-14):
-            raise ValueError("hessian must be symmetric")
-        if not isfinite(float(self.constant)):
-            raise ValueError("constant must be finite")
-        gradient = gradient.copy()
-        hessian = 0.5 * (hessian + hessian.T)
-        gradient.setflags(write=False)
-        hessian.setflags(write=False)
-        object.__setattr__(self, "constant", float(self.constant))
-        object.__setattr__(self, "gradient", gradient)
-        object.__setattr__(self, "hessian", hessian)
-
-    def __call__(self, point: object) -> float:
-        x = np.asarray(point, dtype=np.float64)
-        return float(
-            self.constant + np.dot(self.gradient, x) + 0.5 * np.dot(x, self.hessian @ x)
-        )
-
-    def gradient_at(self, point: object) -> np.ndarray:
-        return self.gradient + self.hessian @ np.asarray(point, dtype=np.float64)
-
-
-SimplexPolynomial = AffinePolynomial | QuadraticPolynomial
+    """The pointwise action diverges at a target on the boundary of a source."""
 
 
 @dataclass(frozen=True)
 class SimplexPiece:
     geometry: SimplexGeometry
     polynomial: SimplexPolynomial
-
-
-def combine_polynomials(
-    polynomials: Iterable[SimplexPolynomial],
-    coefficients: Iterable[float],
-) -> SimplexPolynomial:
-    """Form a local polynomial from nodal coefficients."""
-    polynomial_values = tuple(polynomials)
-    coefficient_values = tuple(float(value) for value in coefficients)
-    if len(polynomial_values) != len(coefficient_values):
-        raise ValueError("polynomials and coefficients must have equal length")
-    constant = sum(
-        value * polynomial.constant
-        for value, polynomial in zip(
-            coefficient_values,
-            polynomial_values,
-            strict=True,
-        )
-    )
-    dimension = polynomial_values[0].gradient.size if polynomial_values else 2
-    if any(polynomial.gradient.size != dimension for polynomial in polynomial_values):
-        raise ValueError("all polynomials must have the same spatial dimension")
-    gradient = sum(
-        (
-            value * polynomial.gradient
-            for value, polynomial in zip(
-                coefficient_values,
-                polynomial_values,
-                strict=True,
-            )
-        ),
-        np.zeros(dimension),
-    )
-    if all(
-        isinstance(polynomial, AffinePolynomial) for polynomial in polynomial_values
-    ):
-        return AffinePolynomial(constant, gradient)
-    hessian = sum(
-        (
-            value
-            * (
-                polynomial.hessian
-                if isinstance(polynomial, QuadraticPolynomial)
-                else np.zeros((dimension, dimension))
-            )
-            for value, polynomial in zip(
-                coefficient_values,
-                polynomial_values,
-                strict=True,
-            )
-        ),
-        np.zeros((dimension, dimension)),
-    )
-    return QuadraticPolynomial(constant, gradient, hessian)
 
 
 def riesz_normalization_2d(order: float) -> float:
@@ -195,6 +113,79 @@ def line_power_integral(
     )
 
 
+# Within this distance of the exponent 1/2 the powers of the line integral
+# nearly cancel and it loses digits in proportion to the inverse distance;
+# the stretched rule is used instead. At the edge of the band the other
+# formulas still have a relative error of about 1e-12.
+_HALF_BAND = 2.0e-3
+# Panels of the stretched rule. Its integrand has singularities at
+# u = +- i pi / 2 and decays like exp(-2 u).
+_STRETCHED_PANELS = (0.0, 1.5, 4.0, 9.0, 22.0)
+_STRETCHED_RULE_COUNT = 10
+# Below this power the difference of two powers is taken relative to one.
+_SMALL_POWER = 1.0e-2
+
+
+@cache
+def _legendre(count: int) -> tuple[np.ndarray, np.ndarray]:
+    nodes, weights = np.polynomial.legendre.leggauss(count)
+    nodes.setflags(write=False)
+    weights.setflags(write=False)
+    return nodes, weights
+
+
+def _stretched_line_power_integral(
+    left: np.ndarray,
+    right: np.ndarray,
+    distance: np.ndarray,
+    exponent: float,
+) -> np.ndarray:
+    r"""Line integral for an exponent close to 1/2, ``left <= right``.
+
+    With ``x = d sinh u`` and ``epsilon = exponent - 1/2``,
+
+    .. math::
+        \int (d^2 + x^2)^{-e} dx = d^{1-2e} \int \cosh^{-2\epsilon} u \, du .
+
+    The integral of ``(exp|u| / 2)^(-2 epsilon)`` is taken in closed form,
+    and the rest by Gauss-Legendre panels in ``u``.
+    """
+    epsilon = exponent - 0.5
+    lower = np.arcsinh(left / distance)
+    upper = np.arcsinh(right / distance)
+    near = np.minimum(np.abs(lower), np.abs(upper))
+    far = np.maximum(np.abs(lower), np.abs(upper))
+    nodes, weights = _legendre(_STRETCHED_RULE_COUNT)
+
+    def correction(stretch: np.ndarray) -> np.ndarray:
+        total = np.zeros(stretch.shape, dtype=np.float64)
+        for start, stop in zip(
+            _STRETCHED_PANELS[:-1], _STRETCHED_PANELS[1:], strict=True
+        ):
+            width = 0.5 * (np.clip(stretch, start, stop) - start)
+            points = start + width[:, None] * (1.0 + nodes[None, :])
+            values = np.exp(-2.0 * epsilon * points) * np.expm1(
+                -2.0 * epsilon * np.log1p(np.exp(-2.0 * points))
+            )
+            total += width * (values @ weights)
+        return total
+
+    # The correction is odd in u.
+    rest = np.sign(upper) * correction(np.abs(upper)) - np.sign(lower) * correction(
+        np.abs(lower)
+    )
+    # 4^epsilon times the integral of exp(-2 epsilon |u|).
+    closed = np.where(
+        lower * upper > 0.0,
+        np.exp(-2.0 * epsilon * near)
+        * -np.expm1(-2.0 * epsilon * (far - near))
+        / (2.0 * epsilon),
+        -(np.expm1(-2.0 * epsilon * near) + np.expm1(-2.0 * epsilon * far))
+        / (2.0 * epsilon),
+    )
+    return distance ** (-2.0 * epsilon) * 4.0**epsilon * (closed + rest)
+
+
 def _line_power_integral_many(
     left: np.ndarray,
     right: np.ndarray,
@@ -227,6 +218,10 @@ def _line_power_integral_many(
         if abs(exponent - 0.5) <= 8.0 * np.finfo(np.float64).eps:
             result[regular] = np.arcsinh(regular_right / regular_distance) - np.arcsinh(
                 regular_left / regular_distance
+            )
+        elif abs(exponent - 0.5) <= _HALF_BAND:
+            result[regular] = _stretched_line_power_integral(
+                regular_left, regular_right, regular_distance, exponent
             )
         else:
             same_side = regular_left * regular_right > 0.0
@@ -307,9 +302,22 @@ def _line_power_integral_many(
                     )
                 return primitive_values
 
-            result[zero_indices[finite]] = zero_distance_primitive(
-                finite_right
-            ) - zero_distance_primitive(finite_left)
+            values = zero_distance_primitive(finite_right) - zero_distance_primitive(
+                finite_left
+            )
+            # On one side of the origin, close to power zero, the two powers
+            # nearly cancel; their difference is taken relative to one end.
+            one_side = finite_left * finite_right > 0.0
+            if abs(power) <= _SMALL_POWER and bool(np.any(one_side)):
+                near = np.minimum(np.abs(finite_left), np.abs(finite_right))[one_side]
+                far = np.maximum(np.abs(finite_left), np.abs(finite_right))[one_side]
+                if abs(power) <= 8.0 * np.finfo(np.float64).eps:
+                    values[one_side] = np.log(far / near)
+                else:
+                    values[one_side] = (
+                        near**power * np.expm1(power * np.log(far / near)) / power
+                    )
+            result[zero_indices[finite]] = values
     return signs * result
 
 
@@ -327,6 +335,62 @@ def _line_first_moment_many(
     if abs(power) <= 8.0 * np.finfo(np.float64).eps:
         return 0.5 * (np.log(right_squared) - np.log(left_squared))
     return (right_squared**power - left_squared**power) / (2.0 * power)
+
+
+# The recurrence for the edge moments loses digits like (h / x)^2 for
+# small |x| / |h|; below this ratio a Gauss-Legendre rule is used, which
+# converges there because the integrand is analytic within |h| of the edge.
+_MOMENT_RECURRENCE_RATIO = 1.0
+_MOMENT_RULE_COUNT = 24
+
+
+def _line_moments_many(
+    left: np.ndarray,
+    right: np.ndarray,
+    distance: np.ndarray,
+    order: float,
+    moments: list[np.ndarray],
+    count: int,
+) -> list[np.ndarray]:
+    r"""Extend ``X_j = int x^j (h^2 + x^2)^(-1-s) dx`` to all ``j < count``.
+
+    ``moments`` holds ``X_0``, ``X_1`` and ``X_2``, and ``h`` is
+    ``distance``, nonzero. For ``j >= 3``
+
+    .. math::
+        (j - 1 - 2s) X_j = [x^{j-1} (h^2 + x^2)^{-s}] - (j - 1) h^2 X_{j-2} .
+    """
+    result = list(moments)
+    if count <= len(result):
+        return result[:count]
+    squared_distance = distance**2
+    smooth = np.maximum(np.abs(left), np.abs(right)) <= (
+        _MOMENT_RECURRENCE_RATIO * np.abs(distance)
+    )
+    nodes, weights = _legendre(_MOMENT_RULE_COUNT)
+    width = 0.5 * (right[smooth] - left[smooth])
+    abscissae = 0.5 * (right[smooth] + left[smooth])[:, None] + width[:, None] * nodes
+    kernel = (
+        (squared_distance[smooth, None] + abscissae**2) ** (-1.0 - order)
+        * weights
+        * width[:, None]
+    )
+    rough = ~smooth
+    left_power = (squared_distance[rough] + left[rough] ** 2) ** (-order)
+    right_power = (squared_distance[rough] + right[rough] ** 2) ** (-order)
+    for moment in range(len(result), count):
+        values = np.empty(left.shape, dtype=np.float64)
+        values[smooth] = np.sum(abscissae**moment * kernel, axis=1)
+        boundary = (
+            right[rough] ** (moment - 1) * right_power
+            - left[rough] ** (moment - 1) * left_power
+        )
+        values[rough] = (
+            boundary
+            - (moment - 1) * squared_distance[rough] * result[moment - 2][rough]
+        ) / (moment - 1.0 - 2.0 * order)
+        result.append(values)
+    return result
 
 
 def _support_line_power_integral(
@@ -405,45 +469,39 @@ def _triangle_boundary_actions_many(
     support: np.ndarray | None = None,
     reference_length: float | None = None,
 ) -> np.ndarray:
-    """Evaluate several polynomials on one triangle, one row each.
+    r"""Evaluate several polynomials on one triangle, one row each.
 
-    The edge integrals depend on the triangle and the targets only, and the
-    action is linear in the polynomial, so they are computed once for all
+    The result is the action divided by ``C_{2,s} / (2s)``:
+
+    .. math::
+        \sum_E \Bigl\{ P h X_0 + (n \cdot \nabla P) \int_E |y - z|^{-2s} dl
+        - 2s h \sum_{j} q_j X_j \Bigr\},
+
+    where ``q_j`` is the coefficient of ``x^j`` in
+    ``sum_{m >= 2} Q_m(h n + x t) / (m - 2s)``. The terms of degree zero and
+    one are regular at ``s = 1/2``. The edge integrals depend on the
+    triangle and the targets only, so they are computed once for all
     polynomials (see :func:`_piece_boundary_action_many`).
     """
-    count = len(polynomials)
-    values_at_points = np.empty((count, points.shape[0]), dtype=np.float64)
-    gradients = np.empty((count, points.shape[0], 2), dtype=np.float64)
-    for index, polynomial in enumerate(polynomials):
-        values_at_points[index] = polynomial.constant + points @ polynomial.gradient
-        if isinstance(polynomial, QuadraticPolynomial):
-            values_at_points[index] += 0.5 * np.einsum(
-                "ij,jk,ik->i",
-                points,
-                polynomial.hessian,
-                points,
-            )
-            gradients[index] = polynomial.gradient[None, :]
-            gradients[index] += points @ polynomial.hessian
-        else:
-            gradients[index] = polynomial.gradient[None, :]
-    quadratics = [
-        (index, polynomial)
-        for index, polynomial in enumerate(polynomials)
-        if isinstance(polynomial, QuadraticPolynomial)
-    ]
-    total = np.zeros((count, points.shape[0]), dtype=np.float64)
-    for vertex, length, tangent, normal in zip(
-        geometry.vertices,
-        geometry.lengths,
-        geometry.tangents,
-        geometry.outward_normals,
-        strict=True,
+    degree = max(polynomial.degree for polynomial in polynomials)
+    taylor = taylor_terms(polynomials, points)
+    values_at_points = taylor[0][:, :, 0]
+    gradients = taylor[1] if degree >= 1 else None
+    total = np.zeros((len(polynomials), points.shape[0]), dtype=np.float64)
+    vertex_offsets = [vertex[None, :] - points for vertex in geometry.vertices]
+    for index, (tangent, normal) in enumerate(
+        zip(geometry.tangents, geometry.outward_normals, strict=True)
     ):
-        relative_left = vertex[None, :] - points
+        # Each end of the edge from its own vertex, and the distance to the
+        # line from the nearer one: a target next to a vertex keeps the
+        # relative accuracy of its small offset from that vertex.
+        relative_left = vertex_offsets[index]
+        relative_right = vertex_offsets[(index + 1) % len(vertex_offsets)]
         left = relative_left @ tangent
-        right = left + length
-        distance = relative_left @ normal
+        right = relative_right @ tangent
+        distance = np.where(
+            -left <= right, relative_left @ normal, relative_right @ normal
+        )
         away_from_edge = np.abs(distance) > geometry.tolerance
         on_support_line = (
             ~away_from_edge if support is None else ~away_from_edge & support
@@ -478,65 +536,130 @@ def _triangle_boundary_actions_many(
                 order,
                 geometry.diameter if reference_length is None else reference_length,
             )
-        total += (gradients @ normal) * low[None, :]
-        if quadratics and bool(np.any(away_from_edge)):
-            near_distance = distance[away_from_edge]
-            first = _line_first_moment_many(
-                left[away_from_edge],
-                right[away_from_edge],
-                near_distance,
-                1.0 + order,
-            )
-            second = low[away_from_edge] - near_distance**2 * high[away_from_edge]
-            for index, polynomial in quadratics:
-                tangent_hessian = polynomial.hessian @ tangent
-                normal_hessian = polynomial.hessian @ normal
-                quadratic = (
-                    float(np.dot(tangent, tangent_hessian)) * second
-                    + 2.0
-                    * near_distance
-                    * float(np.dot(tangent, normal_hessian))
-                    * first
-                    + near_distance**2
-                    * float(np.dot(normal, normal_hessian))
-                    * high[away_from_edge]
+        if gradients is not None:
+            total += (gradients @ normal) * low[None, :]
+        if degree < 2 or not bool(np.any(away_from_edge)):
+            continue
+        near_distance = distance[away_from_edge]
+        near_left = left[away_from_edge]
+        near_right = right[away_from_edge]
+        moments = _line_moments_many(
+            near_left,
+            near_right,
+            near_distance,
+            order,
+            [
+                high[away_from_edge],
+                _line_first_moment_many(
+                    near_left, near_right, near_distance, 1.0 + order
+                ),
+                low[away_from_edge] - near_distance**2 * high[away_from_edge],
+            ],
+            degree + 1,
+        )
+        # Column a of a rotated Taylor term multiplies x^(m-a) h^a. Only the
+        # terms of degree two and higher are needed in the frame of the edge.
+        substitutions = frame_substitutions(np.column_stack((tangent, normal)), degree)
+        rotated = {
+            total_degree: taylor[total_degree] @ substitutions[total_degree].T
+            for total_degree in range(2, degree + 1)
+        }
+        higher = np.zeros((len(polynomials), near_distance.size), dtype=np.float64)
+        for tangential in range(degree + 1):
+            for normal_power in range(max(0, 2 - tangential), degree - tangential + 1):
+                total_degree = tangential + normal_power
+                coefficient = rotated[total_degree][:, :, normal_power]
+                if coefficient.shape[1] != 1:
+                    coefficient = coefficient[:, away_from_edge]
+                higher += (
+                    coefficient
+                    * (
+                        near_distance**normal_power
+                        * moments[tangential]
+                        / (total_degree - 2.0 * order)
+                    )[None, :]
                 )
-                total[index, away_from_edge] -= (
-                    order * near_distance * quadratic / (2.0 * (1.0 - order))
-                )
+        total[:, away_from_edge] -= 2.0 * order * near_distance[None, :] * higher
     return total
 
 
-def triangle_affine_action(
+def triangle_action(
     geometry: TriangleGeometry,
-    polynomial: AffinePolynomial,
+    polynomial: SimplexPolynomial,
     point: object,
     order: float,
 ) -> float:
-    """Fractional Laplacian of one zero-extended triangle polynomial."""
+    """Fractional Laplacian of a polynomial on a triangle at one point.
+
+    Boundary formulas give the action near the triangle, and Gauss quadrature
+    over the triangle beyond 0.4 diameters from it.
+
+    Parameters
+    ----------
+    geometry : TriangleGeometry
+        The triangle.
+    polynomial : MonomialPolynomial, AffinePolynomial or QuadraticPolynomial
+        The polynomial, of any degree, in the physical coordinates. It is
+        extended by zero outside the triangle.
+    point : array_like
+        The target, two coordinates.
+    order : float
+        The order :math:`s`, with :math:`0 < s < 1`.
+
+    Returns
+    -------
+    float
+        The value of the action.
+
+    Raises
+    ------
+    SingularPointError
+        If a target lies on the boundary and the action diverges there.
+    """
     x = np.asarray(point, dtype=np.float64)
     if x.shape != (2,):
         raise ValueError("point must be a vector of length 2")
-    return float(
-        triangle_affine_action_many(
-            geometry,
-            polynomial,
-            x[None, :],
-            order,
-        )[0]
-    )
+    return float(triangle_action_many(geometry, polynomial, x[None, :], order)[0])
 
 
-def triangle_affine_action_many(
+def triangle_action_many(
     geometry: TriangleGeometry,
-    polynomial: AffinePolynomial,
+    polynomial: SimplexPolynomial,
     points: object,
     order: float,
 ) -> np.ndarray:
-    """Evaluate the triangle action over a batch of target points."""
+    """Fractional Laplacian of a polynomial on a triangle at many points.
+
+    Boundary formulas give the action near the triangle, and Gauss quadrature
+    over the triangle beyond 0.4 diameters from it.
+
+    Parameters
+    ----------
+    geometry : TriangleGeometry
+        The triangle.
+    polynomial : MonomialPolynomial, AffinePolynomial or QuadraticPolynomial
+        The polynomial, of any degree, in the physical coordinates. It is
+        extended by zero outside the triangle.
+    points : array_like
+        The targets, with shape ``(num_points, 2)``.
+    order : float
+        The order :math:`s`, with :math:`0 < s < 1`.
+
+    Returns
+    -------
+    numpy.ndarray
+        One value for each target.
+
+    Raises
+    ------
+    SingularPointError
+        If a target lies on the boundary and the action diverges there.
+    """
     targets = np.asarray(points, dtype=np.float64)
     if targets.ndim != 2 or targets.shape[1] != 2:
         raise ValueError("points must have shape (num_points, 2)")
+    if polynomial.dimension != 2:
+        raise ValueError("triangle polynomial must be two-dimensional")
     return _triangle_polynomial_action_many(
         geometry,
         polynomial,
@@ -545,24 +668,34 @@ def triangle_affine_action_many(
     )
 
 
+def triangle_affine_action(
+    geometry: TriangleGeometry,
+    polynomial: AffinePolynomial,
+    point: object,
+    order: float,
+) -> float:
+    """:func:`triangle_action` for an affine polynomial."""
+    return triangle_action(geometry, polynomial, point, order)
+
+
+def triangle_affine_action_many(
+    geometry: TriangleGeometry,
+    polynomial: AffinePolynomial,
+    points: object,
+    order: float,
+) -> np.ndarray:
+    """:func:`triangle_action_many` for an affine polynomial."""
+    return triangle_action_many(geometry, polynomial, points, order)
+
+
 def triangle_quadratic_action(
     geometry: TriangleGeometry,
     polynomial: QuadraticPolynomial,
     point: object,
     order: float,
 ) -> float:
-    """Fractional Laplacian of one zero-extended triangle quadratic."""
-    x = np.asarray(point, dtype=np.float64)
-    if x.shape != (2,):
-        raise ValueError("point must be a vector of length 2")
-    return float(
-        _triangle_polynomial_action_many(
-            geometry,
-            polynomial,
-            x[None, :],
-            order,
-        )[0]
-    )
+    """:func:`triangle_action` for a quadratic polynomial."""
+    return triangle_action(geometry, polynomial, point, order)
 
 
 def _triangle_polynomial_action_many(
@@ -577,33 +710,154 @@ def _triangle_polynomial_action_many(
         raise ValueError("points must contain only finite values")
     piece = SimplexPiece(geometry, polynomial)
     support = np.zeros(targets.shape[0], dtype=bool)
+    far = np.zeros(targets.shape[0], dtype=bool)
     for index, point in enumerate(targets):
         classification = geometry.classify(point)
+        far[index] = _uses_quadrature(geometry, point, classification)
         if classification in _SUPPORT_CLASSES:
             support[index] = True
             _check_support_point((piece,), (classification,), point, order)
-    raw = _piece_boundary_action_many(
-        piece,
-        targets,
-        order,
-        support=support if bool(np.any(support)) else None,
-    )
-    return riesz_normalization_2d(order) * raw / (2.0 * order)
-
-
-def _trace_scale(geometry: SimplexGeometry, polynomial: SimplexPolynomial) -> float:
-    """Return the size of a polynomial over its simplex."""
-    scale = max(
-        1.0,
-        abs(polynomial.constant),
-        float(np.linalg.norm(polynomial.gradient)) * geometry.diameter,
-    )
-    if isinstance(polynomial, QuadraticPolynomial):
-        scale = max(
-            scale,
-            float(np.linalg.norm(polynomial.hessian)) * geometry.diameter**2,
+    result = np.empty(targets.shape[0], dtype=np.float64)
+    result[far] = _far_action_many(piece, targets[far], order)
+    result[~far] = (
+        riesz_normalization_2d(order)
+        / (2.0 * order)
+        * _piece_boundary_action_many(
+            piece,
+            targets[~far],
+            order,
+            support=support[~far] if bool(np.any(support)) else None,
         )
-    return scale
+    )
+    return result
+
+
+# The standalone functions integrate over the simplex at targets further away
+# than this many diameters, where the boundary formula starts to cancel.
+_QUADRATURE_SEPARATION = 0.4
+# Gauss points per direction, before the ones that the degree of the polynomial
+# adds: for all these targets, and for those at least one diameter away. Both
+# integrate the kernel to about 1e-14.
+_MIDDLE_RULE_COUNT = 24
+_FAR_RULE_COUNT = 12
+_FAR_BATCH_SIZE = 64
+
+
+def _uses_quadrature(
+    geometry: SimplexGeometry,
+    point: np.ndarray,
+    classification: str,
+) -> bool:
+    """Return whether the standalone functions integrate over the simplex."""
+    return classification == "outside_far" or (
+        classification == "outside_near"
+        and geometry.exterior_distance(point)
+        > _QUADRATURE_SEPARATION * geometry.diameter
+    )
+
+
+@cache
+def _far_rule(dimension: int, count: int) -> tuple[np.ndarray, np.ndarray]:
+    """Collapsed Gauss rule: barycentric nodes and weights that sum to one."""
+    nodes, weights = _legendre(count)
+    nodes = 0.5 * (nodes + 1.0)
+    weights = 0.5 * weights
+    barycentric = np.ones((1, 1), dtype=np.float64)
+    total = np.ones(1, dtype=np.float64)
+    for level in range(1, dimension + 1):
+        # Each step splits the last coordinate of the lower simplex.
+        last = barycentric[:, -1:]
+        barycentric = np.concatenate(
+            [
+                np.column_stack((barycentric[:, :-1], last * (1.0 - node), last * node))
+                for node in nodes
+            ]
+        )
+        jacobian = nodes ** (dimension - level)
+        total = np.concatenate(
+            [total * factor for factor in weights * jacobian * (dimension - level + 1)]
+        )
+    barycentric.setflags(write=False)
+    total.setflags(write=False)
+    return barycentric, total
+
+
+def _far_action_many(
+    piece: SimplexPiece,
+    points: np.ndarray,
+    order: float,
+) -> np.ndarray:
+    """Action at targets away from the simplex, by Gauss quadrature.
+
+    The integrand is smooth there, while the terms of the boundary formula
+    grow like a power of the distance and cancel.
+    """
+    result = np.empty(points.shape[0], dtype=np.float64)
+    if points.shape[0] == 0:
+        return result
+    geometry, polynomial = piece.geometry, piece.polynomial
+    dimension = geometry.dimension
+    # No point of the simplex is further than one diameter from its centroid,
+    # so these targets are at least one diameter away from all of it.
+    offsets = np.linalg.norm(points - np.mean(geometry.vertices, axis=0), axis=1)
+    distant = offsets >= 2.0 * geometry.diameter
+    for selected, count in (
+        (np.flatnonzero(distant), _FAR_RULE_COUNT),
+        (np.flatnonzero(~distant), _MIDDLE_RULE_COUNT),
+    ):
+        if selected.size == 0:
+            continue
+        barycentric, weights = _far_rule(
+            dimension, count + (polynomial.degree + 1) // 2
+        )
+        sources = barycentric @ geometry.vertices
+        weighted = geometry.measure * weights * polynomial_values(polynomial, sources)
+        for start in range(0, selected.size, _FAR_BATCH_SIZE):
+            batch = selected[start : start + _FAR_BATCH_SIZE]
+            differences = points[batch][:, None, :] - sources[None, :, :]
+            squared = np.einsum("ijk,ijk->ij", differences, differences)
+            result[batch] = squared ** (-0.5 * dimension - order) @ weighted
+    return -riesz_normalization(dimension, order) * result
+
+
+# Relative rounding error allowed in the value of a given polynomial at a
+# point, and in one that was assembled from the data of several cells.
+_VALUE_ROUNDING = 32.0 * np.finfo(np.float64).eps
+_ASSEMBLED_ROUNDING = 256.0 * np.finfo(np.float64).eps
+
+
+def _support_tolerances(
+    piece: SimplexPiece,
+    point: np.ndarray,
+    *,
+    assembled: bool,
+) -> tuple[float, float]:
+    """Return the errors of the value and the gradient of a piece at a point.
+
+    They hold the rounding of the terms of the polynomial at the point, and
+    its change over the distance within which a point counts as lying on the
+    support. Neither depends on the size of the polynomial elsewhere on the
+    simplex. The coefficients of an ``assembled`` polynomial have rounding
+    errors of the size of the polynomial on the simplex, which are added.
+    """
+    geometry, polynomial = piece.geometry, piece.polynomial
+    taylor = taylor_terms((polynomial,), point[None, :])
+    slope = float(np.sum(np.abs(taylor[1]))) if polynomial.degree >= 1 else 0.0
+    curvature = (
+        2.0 * float(np.sum(np.abs(taylor[2]))) if polynomial.degree >= 2 else 0.0
+    )
+    value_scale, gradient_scale = rounding_scale(polynomial, point)
+    value = _VALUE_ROUNDING * value_scale + geometry.tolerance * slope
+    gradient = (
+        _VALUE_ROUNDING * gradient_scale
+        + geometry.tolerance / geometry.diameter * slope
+        + geometry.tolerance * curvature
+    )
+    if assembled:
+        size = max(rounding_scale(polynomial, v)[0] for v in geometry.vertices)
+        value += _ASSEMBLED_ROUNDING * size
+        gradient += _ASSEMBLED_ROUNDING * size / geometry.diameter
+    return value, gradient
 
 
 def _check_support_point(
@@ -622,7 +876,7 @@ def _check_support_point(
     terms contribute ``sum_i grad p_i(x) . c_i int r^(-2s) dr``, with
     ``c_i`` the first moment of the directions in ``K_i``; for
     ``s >= 1/2`` this diverges unless the sum vanishes, which the cone
-    fluxes measure. The quadratic terms are integrable.
+    fluxes measure. The terms of degree two and higher are integrable.
     """
     values = []
     covered = 0.0
@@ -632,16 +886,14 @@ def _check_support_point(
     for piece, classification in zip(pieces, classifications, strict=True):
         geometry = piece.geometry
         polynomial = piece.polynomial
-        trace_scale = _trace_scale(geometry, polynomial)
-        trace_tolerance = max(trace_tolerance, geometry.tolerance * trace_scale)
-        # The flux tolerance of one simplex is its largest cone weight
-        # (two in 2D, 2 pi in 3D) times the relative tolerance and gradient
-        # scale.
-        weight = 2.0 if geometry.dimension == 2 else 2.0 * pi
-        flux_tolerance = max(
-            flux_tolerance,
-            weight * geometry.tolerance * trace_scale / geometry.diameter**2,
+        value_error, gradient_error = _support_tolerances(
+            piece, point, assembled=len(pieces) > 1
         )
+        trace_tolerance = max(trace_tolerance, value_error)
+        # The flux tolerance of one simplex is its largest cone weight
+        # (two in 2D, 2 pi in 3D) times the error of the gradient.
+        weight = 2.0 if geometry.dimension == 2 else 2.0 * pi
+        flux_tolerance = max(flux_tolerance, weight * gradient_error)
         values.append(polynomial(point))
         fraction, piece_flux = _support_cone(
             geometry,
@@ -757,12 +1009,21 @@ def piecewise_affine_action(
     if x.shape != (dimension,) or not np.all(np.isfinite(x)):
         raise ValueError(f"point must be a finite vector of length {dimension}")
     scale = riesz_normalization(dimension, order) / (2.0 * order)
-    classifications = tuple(piece.geometry.classify(x) for piece in piece_tuple)
+    total = 0.0
+    near = []
+    for piece in piece_tuple:
+        classification = piece.geometry.classify(x)
+        if _uses_quadrature(piece.geometry, x, classification):
+            total += float(_far_action_many(piece, x[None, :], order)[0])
+        else:
+            near.append((piece, classification))
+    piece_tuple = tuple(piece for piece, _ in near)
+    classifications = tuple(classification for _, classification in near)
     on_support = tuple(
         classification in _SUPPORT_CLASSES for classification in classifications
     )
     if not any(on_support):
-        return float(
+        return total + float(
             _scaled_piecewise_affine_action_many(
                 piece_tuple,
                 x[None, :],
@@ -786,7 +1047,6 @@ def piecewise_affine_action(
         for piece, support in zip(piece_tuple, on_support, strict=True)
         if support
     )
-    total = 0.0
     for piece, support in zip(piece_tuple, on_support, strict=True):
         if dimension == 3:
             from yonderdrake.riesz.tetrahedron_action import (

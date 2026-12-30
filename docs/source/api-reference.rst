@@ -160,6 +160,32 @@ Each constructor above returns an object of one of the classes below.
 .. autoclass:: yonderdrake.periodic._external.PeriodicExternalOperator()
    :members: diagnostics, invalidate_cache
 
+Actions on one simplex
+~~~~~~~~~~~~~~~~~~~~~~
+
+These functions evaluate the Riesz fractional Laplacian of a polynomial on one
+triangle or tetrahedron. They do not need Firedrake. :ref:`riesz-simplex-action`
+has an example.
+
+.. autofunction:: yonderdrake.riesz.triangle_action.triangle_action
+
+.. autofunction:: yonderdrake.riesz.triangle_action.triangle_action_many
+
+.. autofunction:: yonderdrake.riesz.tetrahedron_action.tetrahedron_action
+
+.. autofunction:: yonderdrake.riesz.tetrahedron_action.tetrahedron_action_many
+
+.. autoclass:: yonderdrake.riesz.polynomial.MonomialPolynomial()
+   :members: from_terms
+
+.. autoclass:: yonderdrake.riesz.geometry.TriangleGeometry()
+   :members: from_vertices
+
+.. autoclass:: yonderdrake.riesz.geometry.TetrahedronGeometry()
+   :members: from_vertices
+
+.. autoclass:: yonderdrake.riesz.triangle_action.SingularPointError
+
 Caputo-Wismer applications
 ---------------------------
 

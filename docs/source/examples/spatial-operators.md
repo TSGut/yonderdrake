@@ -163,14 +163,14 @@ A three-dimensional problem uses the same interface.
 `RieszFractionalLaplacian(u, 0.7, bcs=bc, assembly=backend)` to a CG1 field
 on the 48 tetrahedra of `UnitCubeMesh(2, 2, 2)`.
 
-The 3D kernels are pure Python and NumPy. On one core of an Apple M3 Pro,
-that script measured the following times at the default target degree:
+The 3D kernels are written in Python with NumPy and SciPy. On one core of an
+Apple M3 Pro, that script takes about these times at the default target degree:
 
 | Step | Time |
 | --- | --- |
-| `dense` assembly | 204 seconds |
-| One application of the assembled `dense` operator | 3 milliseconds |
-| One `matfree` application | 50 seconds |
+| `dense` assembly | 25 seconds |
+| One application of the assembled `dense` operator | 2 milliseconds |
+| One `matfree` application | 25 seconds |
 
 In 3D, follow these rules:
 

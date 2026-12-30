@@ -5,7 +5,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from yonderdrake.riesz.geometry import TetrahedronGeometry, TriangleGeometry
+from yonderdrake.riesz.geometry import (
+    TetrahedronGeometry,
+    TriangleGeometry,
+    _point_triangle_distance_3d,
+)
 
 
 @pytest.fixture
@@ -114,6 +118,25 @@ def test_tetrahedron_point_classification(
     expected: str,
 ) -> None:
     assert tetrahedron.classify(point) == expected
+
+
+@pytest.mark.unit
+def test_distance_to_a_triangle_in_space_matches_a_search() -> None:
+    corners = np.array([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.3, 1.0, 0.0]])
+    parameters = np.linspace(0.0, 1.0, 201)
+    first, second = (grid.ravel() for grid in np.meshgrid(parameters, parameters))
+    inside = first + second <= 1.0
+    samples = np.column_stack((first[inside], second[inside])) @ corners[1:]
+    points = np.random.default_rng(7).uniform(-1.5, 2.5, size=(200, 3))
+    for point in points:
+        nearest = np.min(np.linalg.norm(samples - point, axis=1))
+        distance = _point_triangle_distance_3d(point, corners)
+        assert nearest - 1.0e-2 <= distance <= nearest + 1.0e-12
+    # Over the interior, away from the centroid, it is the height.
+    weights = np.array([0.6, 0.3, 0.1])
+    assert _point_triangle_distance_3d(
+        weights @ corners + [0.0, 0.0, 0.7], corners
+    ) == pytest.approx(0.7)
 
 
 @pytest.mark.unit
