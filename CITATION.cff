@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use Yonderdrake, please cite this software."
 title: "Yonderdrake"
-version: 0.1.0a6
-date-released: 2026-12-04
+version: 0.1.0a7
+date-released: 2026-12-30
 doi: 10.5281/zenodo.21782150
 type: software
 authors:
