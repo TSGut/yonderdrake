@@ -1,8 +1,9 @@
-"""Compare classical, spectral, and Riesz potentials in a maze."""
+"""Compare classical, spectral, and regional potentials in a maze."""
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import os
 import tempfile
 import warnings
@@ -19,14 +20,17 @@ import numpy as np
 
 matplotlib.use("Agg")
 
-from _maze_geometry import MazeGeometry, square_cell_maze  # noqa: E402
+from _maze_geometry import MazeGeometry, Rectangle, square_cell_maze  # noqa: E402
 from _visual_data import load_plot_csv, save_plot_csv  # noqa: E402
 from _visual_mpi import gather_p1_animation_data  # noqa: E402
 from _visual_style import (  # noqa: E402
     BLUE,
+    CORAL,
+    GOLD,
     INK,
     MUTED,
     PAPER,
+    TEAL,
     WHITE,
     configure_matplotlib,
     output_directory,
@@ -35,9 +39,11 @@ from _visual_style import (  # noqa: E402
 from matplotlib import animation, tri  # noqa: E402
 from matplotlib import pyplot as plt  # noqa: E402
 from matplotlib.collections import LineCollection  # noqa: E402
+from matplotlib.patches import Rectangle as RectanglePatch  # noqa: E402
 from PIL import Image  # noqa: E402
 
-MODEL_NAMES = ("Classical", "Spectral", "Riesz")
+MODEL_NAMES = ("Classical", "Spectral", "Regional")
+ARRIVAL_ROOMS = ("goal", "next")
 
 
 @dataclass(frozen=True)
@@ -48,6 +54,117 @@ class MazeData:
     fields: dict[str, np.ndarray]
     steady_fields: dict[str, np.ndarray]
     diagnostics: dict[str, Any]
+    arrival: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+
+def _room_containing(geometry: MazeGeometry, point: np.ndarray) -> Rectangle:
+    for room in geometry.rooms:
+        x, y, width, height = room
+        if x <= point[0] <= x + width and y <= point[1] <= y + height:
+            return room
+    raise ValueError(f"no maze room contains {point}")
+
+
+def _arrival_rooms(geometry: MazeGeometry) -> dict[str, Rectangle]:
+    """Return the start room, the goal room and the next room on the route."""
+    if not np.allclose(geometry.route[0], geometry.start):
+        raise RuntimeError("maze route does not begin at the start")
+    return {
+        "start": _room_containing(geometry, geometry.start),
+        "goal": _room_containing(geometry, geometry.goal),
+        "next": _room_containing(geometry, geometry.route[1]),
+    }
+
+
+def _clip_polygon(
+    polygon: list[np.ndarray],
+    axis: int,
+    bound: float,
+    sign: float,
+) -> list[np.ndarray]:
+    """Keep the part of a convex polygon where ``sign * (p[axis] - bound) >= 0``."""
+    if not polygon:
+        return []
+    kept = []
+    previous = polygon[-1]
+    previous_inside = sign * (previous[axis] - bound) >= 0.0
+    for current in polygon:
+        inside = sign * (current[axis] - bound) >= 0.0
+        if inside != previous_inside:
+            fraction = (bound - previous[axis]) / (current[axis] - previous[axis])
+            kept.append(previous + fraction * (current - previous))
+        if inside:
+            kept.append(current)
+        previous, previous_inside = current, inside
+    return kept
+
+
+def _room_weights(
+    coordinates: np.ndarray,
+    cells: np.ndarray,
+    room: Rectangle,
+) -> np.ndarray:
+    """Return the exact integral of each CG1 basis function over a rectangle."""
+    x, y, width, height = room
+    weights = np.zeros(coordinates.shape[0])
+    for cell in cells:
+        triangle = coordinates[cell]
+        polygon = list(triangle)
+        for axis, lower, upper in ((0, x, x + width), (1, y, y + height)):
+            polygon = _clip_polygon(polygon, axis, lower, 1.0)
+            polygon = _clip_polygon(polygon, axis, upper, -1.0)
+        if len(polygon) < 3:
+            continue
+        affine = np.vstack((triangle.T, np.ones(3)))
+        for second, third in zip(polygon[1:-1], polygon[2:], strict=True):
+            piece = np.asarray((polygon[0], second, third))
+            edges = piece[1:] - piece[0]
+            area = 0.5 * abs(edges[0, 0] * edges[1, 1] - edges[0, 1] * edges[1, 0])
+            # The basis functions are affine, so the centroid rule is exact.
+            barycentric = np.linalg.solve(affine, np.append(piece.mean(axis=0), 1.0))
+            weights[cell] += area * barycentric
+    return weights
+
+
+def _arrival_masses(
+    coordinates: np.ndarray,
+    cells: np.ndarray,
+    geometry: MazeGeometry,
+    times: np.ndarray,
+    histories: dict[str, np.ndarray],
+) -> dict[str, Any]:
+    """Return the mass in the goal room and the next room over time."""
+    rooms = _arrival_rooms(geometry)
+    room_weights = {
+        room: _room_weights(coordinates, cells, rooms[room]) for room in ARRIVAL_ROOMS
+    }
+    points = coordinates[cells]
+    edges = points[:, 1:] - points[:, :1]
+    areas = 0.5 * np.abs(
+        edges[:, 0, 0] * edges[:, 1, 1] - edges[:, 0, 1] * edges[:, 1, 0]
+    )
+    total_weights = np.zeros(coordinates.shape[0])
+    np.add.at(total_weights, cells, np.repeat(areas[:, None] / 3.0, 3, axis=1))
+    volume = float(np.sum(areas))
+    return {
+        "times": times.tolist(),
+        "masses": {
+            room: {name: (histories[name] @ weights).tolist() for name in MODEL_NAMES}
+            for room, weights in room_weights.items()
+        },
+        "equilibrium": {
+            room: float(np.sum(weights)) / volume
+            for room, weights in room_weights.items()
+        },
+        "initial_start_room_mass": float(
+            histories[MODEL_NAMES[0]][0]
+            @ _room_weights(coordinates, cells, rooms["start"])
+        ),
+        "total_mass_drift": {
+            name: float(np.max(np.abs(histories[name] @ total_weights - 1.0)))
+            for name in MODEL_NAMES
+        },
+    }
 
 
 def _collective_relative_steady_error(
@@ -79,7 +196,7 @@ def _sample_history(
     snapshots: dict[str, list[np.ndarray]],
     number_of_frames: int,
 ) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-    """Sample a uniformly stepped history across its full time interval."""
+    """Sample a history at evenly spaced step numbers, both ends included."""
     sample_count = min(number_of_frames, len(times))
     indices = np.unique(
         np.rint(np.linspace(0, len(times) - 1, sample_count)).astype(int)
@@ -131,7 +248,7 @@ def _solve(
     import firedrake as fd
 
     from yonderdrake import (
-        RieszFractionalLaplacian,
+        RegionalFractionalLaplacian,
         SpectralFractionalLaplacian,
     )
 
@@ -173,7 +290,6 @@ def _solve(
     forcing -= float(fd.assemble(forcing * fd.dx)) / float(
         fd.assemble(fd.Constant(1.0) * fd.dx(domain=mesh))
     )
-    riesz_boundary = fd.DirichletBC(space, 0.0, "on_boundary")
     neumann_nullspace = fd.VectorSpaceBasis(constant=True, comm=mesh.comm)
 
     direct_parameters = {
@@ -200,6 +316,8 @@ def _solve(
         "pc_python_type": "firedrake.MassInvPC",
         "Mp_pc_type": "lu",
     }
+    # GMRES with the default restart of 30 stalls on the regional operator.
+    regional_parameters = {**external_parameters, "ksp_gmres_restart": 200}
     unknowns = {
         name: fd.Function(space, name=f"{name.lower()} maze potential")
         for name in MODEL_NAMES
@@ -219,18 +337,23 @@ def _solve(
             "pc_type": "lu",
         },
     )
-    riesz = unknowns["Riesz"]
-    riesz_operator = RieszFractionalLaplacian(
-        riesz,
+    regional = unknowns["Regional"]
+    # Dense assembly runs on one rank only; under MPI the H-matrix replaces it.
+    assembly = "dense" if communicator.size == 1 else "hmatrix"
+    regional_operator = RegionalFractionalLaplacian(
+        regional,
         args.order,
-        bcs=riesz_boundary,
-        extension="zero",
         target_quadrature_degree=args.target_quadrature_degree,
-        target_quadrature_rule=args.target_quadrature_rule,
-        assembly="hmatrix",
-        compression_tolerance=args.compression_tolerance,
-        admissibility=args.admissibility,
-        leaf_size=args.leaf_size,
+        assembly=assembly,
+        **(
+            {}
+            if assembly == "dense"
+            else {
+                "compression_tolerance": args.compression_tolerance,
+                "admissibility": args.admissibility,
+                "leaf_size": args.leaf_size,
+            }
+        ),
     )
     classical = unknowns["Classical"]
     classical_steady_residual = (
@@ -239,8 +362,8 @@ def _solve(
     spectral_steady_residual = (
         fd.inner(spectral_operator, test) - fd.inner(forcing, test)
     ) * fd.dx
-    riesz_steady_residual = (
-        fd.inner(riesz_operator, test) - fd.inner(forcing, test)
+    regional_steady_residual = (
+        fd.inner(regional_operator, test) - fd.inner(forcing, test)
     ) * fd.dx
     fd.solve(
         classical_steady_residual == 0,
@@ -257,13 +380,14 @@ def _solve(
         solver_parameters=external_parameters,
     )
     fd.solve(
-        riesz_steady_residual == 0,
-        riesz,
-        bcs=riesz_boundary,
-        solver_parameters=external_parameters,
+        regional_steady_residual == 0,
+        regional,
+        nullspace=neumann_nullspace,
+        transpose_nullspace=neumann_nullspace,
+        solver_parameters=regional_parameters,
     )
     domain_volume = float(fd.assemble(fd.Constant(1.0) * fd.dx(domain=mesh)))
-    for field in (classical, spectral):
+    for field in unknowns.values():
         field -= float(fd.assemble(field * fd.dx)) / domain_volume
     steady_values = {
         name: np.asarray(field.dat.data_ro).copy() for name, field in unknowns.items()
@@ -296,12 +420,12 @@ def _solve(
             - fd.inner(forcing, test)
         )
         * fd.dx,
-        "Riesz": (
+        "Regional": (
             fd.inner(
-                (riesz - previous["Riesz"]) / step_size,
+                (regional - previous["Regional"]) / step_size,
                 test,
             )
-            + fd.inner(riesz_operator, test)
+            + fd.inner(regional_operator, test)
             - fd.inner(forcing, test)
         )
         * fd.dx,
@@ -311,11 +435,12 @@ def _solve(
             fd.NonlinearVariationalProblem(
                 transient_residuals[name],
                 unknowns[name],
-                bcs=riesz_boundary if name == "Riesz" else None,
             ),
-            solver_parameters=(
-                direct_parameters if name == "Classical" else external_parameters
-            ),
+            solver_parameters={
+                "Classical": direct_parameters,
+                "Spectral": external_parameters,
+                "Regional": regional_parameters,
+            }[name],
         )
         for name in MODEL_NAMES
     }
@@ -337,8 +462,7 @@ def _solve(
         step_size.assign(current_time - previous_time)
         for solver in transient_solvers.values():
             solver.solve()
-        for name in ("Classical", "Spectral"):
-            field = unknowns[name]
+        for field in unknowns.values():
             field -= float(fd.assemble(field * fd.dx)) / domain_volume
         for name, field in unknowns.items():
             previous[name].assign(field)
@@ -366,6 +490,49 @@ def _solve(
             stacklevel=2,
         )
     integration_steps = step
+
+    # Unforced run: the source Gaussian kept at the nodes of the start room
+    # and scaled to unit mass, released from rest.
+    room_x, room_y, room_width, room_height = _arrival_rooms(geometry)["start"]
+    tolerance = 1.0e-12
+    pulse = fd.Function(space, name="start-room pulse").interpolate(
+        fd.conditional(
+            fd.And(
+                fd.And(
+                    fd.ge(x, room_x - tolerance),
+                    fd.le(x, room_x + room_width + tolerance),
+                ),
+                fd.And(
+                    fd.ge(y, room_y - tolerance),
+                    fd.le(y, room_y + room_height + tolerance),
+                ),
+            ),
+            start_source,
+            0.0,
+        )
+    )
+    pulse /= float(fd.assemble(pulse * fd.dx))
+    forcing.assign(0.0)
+    for name in MODEL_NAMES:
+        unknowns[name].assign(pulse)
+        previous[name].assign(pulse)
+    pulse_histories = {
+        name: [np.asarray(pulse.dat.data_ro).copy()] for name in MODEL_NAMES
+    }
+    pulse_time = 0.0
+    for scheduled_time in time_grid[1:]:
+        step_size.assign(float(scheduled_time) - pulse_time)
+        for name, solver in transient_solvers.items():
+            solver.solve()
+            previous[name].assign(unknowns[name])
+            pulse_histories[name].append(np.asarray(unknowns[name].dat.data_ro).copy())
+        pulse_time = float(scheduled_time)
+    gathered_pulse = gather_p1_animation_data(
+        mesh,
+        {name: np.asarray(history) for name, history in pulse_histories.items()},
+        communicator,
+    )
+
     times_array, values = _sample_history(times, snapshots, args.frames)
 
     local_fields = dict(values)
@@ -387,10 +554,14 @@ def _solve(
     if communicator.rank != 0:
         return None
     assert gathered is not None
+    assert gathered_pulse is not None
     coordinates, cells, saved_fields = gathered
+    arrival = _arrival_masses(
+        *gathered_pulse[:2], geometry, time_grid, gathered_pulse[2]
+    )
     diagnostics = {
         "spectral": spectral_operator.diagnostics(),
-        "riesz": riesz_operator.diagnostics(),
+        "regional": regional_operator.diagnostics(),
         "transient": {
             "converged": converged,
             "convergence_error": convergence_error,
@@ -415,7 +586,7 @@ def _solve(
             "source_width": args.source_width,
             "mesh": args.mesh.name,
             "target_quadrature_degree": args.target_quadrature_degree,
-            "target_quadrature_rule": args.target_quadrature_rule,
+            "assembly": assembly,
             "compression_tolerance": args.compression_tolerance,
             "admissibility": args.admissibility,
             "leaf_size": args.leaf_size,
@@ -431,6 +602,7 @@ def _solve(
             "integration_steps": integration_steps,
             "final_time": previous_time,
             "frames": times_array.size,
+            "arrival": arrival,
         },
     )
     return MazeData(
@@ -440,6 +612,7 @@ def _solve(
         {name: saved_fields[name] for name in MODEL_NAMES},
         {name: saved_fields[f"{name} steady"][0] for name in MODEL_NAMES},
         diagnostics,
+        arrival,
     ), data_path
 
 
@@ -451,9 +624,6 @@ def _load(args: argparse.Namespace, path: Path) -> MazeData:
     args.columns = int(saved.metadata["columns"])
     args.rows = int(saved.metadata["rows"])
     args.source_width = float(saved.metadata["source_width"])
-    args.target_quadrature_rule = str(
-        saved.metadata.get("target_quadrature_rule", "boundary")
-    )
     transient_diagnostics = {
         key: saved.metadata[key]
         for key in (
@@ -478,6 +648,7 @@ def _load(args: argparse.Namespace, path: Path) -> MazeData:
         diagnostics=(
             {"transient": transient_diagnostics} if transient_diagnostics else {}
         ),
+        arrival=saved.metadata.get("arrival", {}),
     )
 
 
@@ -641,7 +812,7 @@ def _render(
     subtitles = (
         r"$\mathcal{A}=-\Delta_N$",
         rf"$\mathcal{{A}}=(-\Delta_N)^{{{args.order:.2f}}}$",
-        rf"$\mathcal{{A}}=(-\Delta)^{{{args.order:.2f}}}_R$",
+        rf"$\mathcal{{A}}=L_{{\Omega,{args.order:.2f}}}$",
     )
     for column, (name, subtitle) in enumerate(zip(MODEL_NAMES, subtitles, strict=True)):
         gradient_axis = figure.add_subplot(grid[column])
@@ -767,7 +938,7 @@ def _render_animation(
     subtitles = (
         r"$\mathcal{A}=-\Delta_N$",
         rf"$\mathcal{{A}}=(-\Delta_N)^{{{args.order:.2f}}}$",
-        rf"$\mathcal{{A}}=(-\Delta)^{{{args.order:.2f}}}_R$",
+        rf"$\mathcal{{A}}=L_{{\Omega,{args.order:.2f}}}$",
     )
     gradient_images = []
     for column, (name, subtitle) in enumerate(zip(MODEL_NAMES, subtitles, strict=True)):
@@ -869,6 +1040,168 @@ def _render_animation(
     return output_path
 
 
+def _render_arrival(
+    args: argparse.Namespace,
+    data: MazeData,
+    destination: Path,
+) -> Path:
+    geometry = square_cell_maze(args.columns, args.rows)
+    rooms = _arrival_rooms(geometry)
+    arrival = data.arrival
+    times = np.asarray(arrival["times"], dtype=float)
+    styles = {
+        "Classical": {"color": INK, "linestyle": "-"},
+        "Spectral": {"color": TEAL, "linestyle": "-."},
+        "Regional": {"color": CORAL, "linestyle": "--"},
+    }
+    titles = {"goal": "Goal room", "next": "Next room on the route"}
+
+    configure_matplotlib(plt)
+    figure = plt.figure(figsize=(17.0, 7.3), facecolor=PAPER)
+    grid = figure.add_gridspec(
+        1,
+        3,
+        width_ratios=(1.05, 1.0, 1.0),
+        left=0.035,
+        right=0.972,
+        bottom=0.24,
+        top=0.64,
+        wspace=0.3,
+    )
+    figure.text(
+        0.038,
+        0.965,
+        "Mass released at the source",
+        ha="left",
+        va="top",
+        color=INK,
+        fontsize=31,
+        fontweight="bold",
+    )
+    figure.text(
+        0.039,
+        0.875,
+        (
+            r"$\partial_tu+\mathcal{A}u=0$, "
+            r"unit mass released from the start room at $t=0$"
+            rf"  •  fractional order $s={args.order:.2f}$"
+        ),
+        color=INK,
+        fontsize=22,
+    )
+    figure.text(
+        0.039,
+        0.785,
+        "Mass in two rooms next to the start room. "
+        "Dotted lines are the shares at equilibrium.",
+        color=MUTED,
+        fontsize=19,
+    )
+
+    map_axis = figure.add_subplot(grid[0])
+    for room, colour in (("start", BLUE), ("goal", GOLD), ("next", GOLD)):
+        x, y, width, height = rooms[room]
+        map_axis.add_patch(
+            RectanglePatch(
+                (x, y),
+                width,
+                height,
+                facecolor=colour,
+                alpha=0.35 if room == "start" else 0.75,
+                edgecolor="none",
+                zorder=2,
+            )
+        )
+    for room in ARRIVAL_ROOMS:
+        x, y, width, height = rooms[room]
+        map_axis.text(
+            x + 0.5 * width,
+            y + height + 0.08,
+            room,
+            ha="center",
+            va="bottom",
+            color=INK,
+            fontsize=17,
+            fontweight="bold",
+            zorder=9,
+        )
+    _decorate_maze_axis(
+        map_axis,
+        geometry,
+        _boundary_segments(data.coordinates, data.cells),
+    )
+    map_axis.autoscale_view()
+
+    for column, room in enumerate(ARRIVAL_ROOMS, start=1):
+        axis = figure.add_subplot(grid[column])
+        for name in MODEL_NAMES:
+            masses = np.asarray(arrival["masses"][room][name], dtype=float)
+            axis.plot(
+                times[1:],
+                masses[1:],
+                linewidth=3.0,
+                label=name,
+                **styles[name],
+            )
+        axis.axhline(
+            arrival["equilibrium"][room],
+            color=MUTED,
+            linestyle=":",
+            linewidth=2.0,
+        )
+        axis.set_xscale("log")
+        axis.set_ylim(bottom=0.0)
+        # The last time can fall a rounding error short of 120.
+        ticks = [
+            tick
+            for tick in (0.05, 1.0, 10.0, 120.0)
+            if np.isclose(tick, times[1:]).any() or times[1] < tick < times[-1]
+        ]
+        if ticks:
+            axis.set_xticks(ticks, [f"{tick:g}" for tick in ticks])
+            axis.minorticks_off()
+        if times.size > 2:
+            axis.set_xlim(
+                min([times[1], *ticks]),
+                max([times[-1], *ticks]),
+            )
+        axis.tick_params(axis="x", pad=12)
+        axis.set_xlabel("time $t$")
+        axis.set_title(titles[room], loc="left", fontsize=23, pad=8)
+        if column == 1:
+            axis.set_ylabel("mass in room")
+    handles, labels = axis.get_legend_handles_labels()
+    figure.legend(
+        handles,
+        labels,
+        loc="lower center",
+        ncol=len(MODEL_NAMES),
+        bbox_to_anchor=(0.62, 0.0),
+    )
+    signature(figure)
+
+    output_path = destination / "fractional-maze-arrival.png"
+    figure.savefig(output_path, dpi=190, facecolor=PAPER)
+    plt.close(figure)
+    print(output_path)
+    print(f"equilibrium shares: {arrival['equilibrium']}")
+    print(f"initial start-room mass: {arrival['initial_start_room_mass']:.6g}")
+    print(f"total mass drift: {arrival['total_mass_drift']}")
+    for room in ARRIVAL_ROOMS:
+        for name in MODEL_NAMES:
+            masses = np.asarray(arrival["masses"][room][name], dtype=float)
+            peak = int(np.argmax(masses))
+            samples = ", ".join(
+                f"t={times[index]:.3g}: {masses[index]:.3g}"
+                for index in (1, int(np.argmin(np.abs(times - 10.0))), times.size - 1)
+            )
+            print(
+                f"{room} {name}: {samples}; peak {masses[peak]:.3g} "
+                f"at t={times[peak]:.3g}"
+            )
+    return output_path
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -880,12 +1213,7 @@ def main() -> None:
     parser.add_argument("--rows", type=int, default=5)
     parser.add_argument("--order", type=float, default=0.58)
     parser.add_argument("--source-width", type=float, default=0.24)
-    parser.add_argument("--target-quadrature-degree", type=int, default=2)
-    parser.add_argument(
-        "--target-quadrature-rule",
-        choices=("boundary", "ordinary"),
-        default="ordinary",
-    )
+    parser.add_argument("--target-quadrature-degree", type=int, default=4)
     parser.add_argument("--compression-tolerance", type=float, default=2.0e-3)
     parser.add_argument("--admissibility", type=float, default=1.0)
     parser.add_argument("--leaf-size", type=int, default=12)
@@ -943,6 +1271,8 @@ def main() -> None:
         data = _load(args, data_path)
     _render(args, data, destination, data_path)
     _render_animation(args, data, destination)
+    if data.arrival:
+        _render_arrival(args, data, destination)
 
 
 if __name__ == "__main__":

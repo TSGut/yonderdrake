@@ -351,23 +351,24 @@ It solves
 $$
 \mathcal{A}u=q_{\mathrm{start}}-q_{\mathrm{goal}},
 \qquad
-\mathcal{A}\in\{-\Delta_N,\,(-\Delta_N)^{0.58},\,(-\Delta)_R^{0.58}\}.
+\mathcal{A}\in\{-\Delta_N,\,(-\Delta_N)^{0.58},\,L_{\Omega,0.58}\}.
 $$
 
 The source and the sink are Gaussians of width 0.24, and the forcing has zero
-integral. The classical and spectral operators take Neumann data on the walls,
-and their potentials have zero mean. The Riesz operator takes a zero exterior
-condition. The classical problem is based on
+integral. All three operators have insulated walls, and the potentials have
+zero mean. The regional operator ({ref}`regional-laplacian`) integrates its
+kernel over the maze only, so points on either side of a wall interact through
+their straight-line distance. The classical problem is based on
 [Connolly, Burns, and Weiss][maze-paper] and the
 [FiniteVolumeMethod.jl maze tutorial][finite-volume-maze].
 
 The discretization is CG1 on a mesh of 1,685 vertices. The script sets
-`sinc_truncation_target=2e-3`, `compression_tolerance=2e-3`,
-`target_quadrature_degree=2`, `target_quadrature_rule="ordinary"` and
-`leaf_size=12`. These options are looser than the library defaults.
+`sinc_truncation_target=2e-3` and `target_quadrature_degree=4`, looser than
+the library defaults, and assembles the regional operator with
+`assembly="dense"` (`hmatrix` under MPI).
 
 ```{figure} ../_static/gallery/fractional-maze.png
-:alt: Gradient magnitude of the classical, spectral fractional, and Riesz potentials in one maze
+:alt: Gradient magnitude of the classical, spectral fractional, and regional potentials in one maze
 :class: doc-figure
 :target: ../_static/gallery/fractional-maze.png
 
@@ -391,12 +392,44 @@ the colour scale of its steady field.
 
 <figure class="doc-video">
   <video autoplay controls loop muted playsinline preload="metadata"
-         aria-label="Classical, spectral fractional and Riesz diffusion from zero towards the steady field in a maze">
+         aria-label="Classical, spectral fractional and regional diffusion from zero towards the steady field in a maze">
     <source src="../_static/gallery/fractional-maze.mp4" type="video/mp4">
     <a href="../_static/gallery/fractional-maze.mp4">Download the fractional-maze animation.</a>
   </video>
-  <figcaption>The gradient magnitude |∇u| of the transient classical, spectral and Riesz fields, with s = 0.58.</figcaption>
+  <figcaption>The gradient magnitude |∇u| of the transient classical, spectral and regional fields, with s = 0.58.</figcaption>
 </figure>
+
+The script then solves $\partial_t u+\mathcal{A}u=0$ on the same time grid. The
+initial field is the source Gaussian, kept at the nodes of the start room and
+scaled to unit mass. The room holds 97% of that mass, and the triangles at its
+doorway hold the rest. The goal room is across a wall 0.52 thick from the start
+room but 17 passages away along the route. The next room on the route is just
+as far from the start room. The figure shows the mass in these two rooms,
+integrated exactly over each square room. All three operators conserve the
+total mass to about $10^{-13}$.
+
+- **Classical:** mass reaches the goal room only along the route. At
+  $t=0.05$ the room holds $1.5\times10^{-32}$, and at $t=120$ it is still
+  below its share at equilibrium.
+- **Spectral:** this operator is built from the eigenfunctions of the
+  classical one, so mass still travels along the maze, but it arrives
+  earlier: $3.9\times10^{-5}$ at $t=0.05$.
+- **Regional:** the kernel reaches through the wall. The goal room holds
+  $2.3\times10^{-3}$ at $t=0.05$ and peaks at 0.039 near $t=3$, about twice
+  its share at equilibrium, before the mass spreads through the maze. In
+  the next room on the route the mass peaks at 0.12, below the 0.16 of the
+  spectral and the 0.22 of the classical operator.
+
+```{figure} ../_static/gallery/fractional-maze-arrival.png
+:alt: Mass over time in the goal room and in the next room on the route, for the classical, spectral and regional operators
+:class: doc-figure
+:target: ../_static/gallery/fractional-maze-arrival.png
+
+The mass in the goal room and in the next room on the route after a unit mass
+is released from the start room (left). The time axis is logarithmic and starts
+at the first timestep. The dotted lines are each room's share of the mass at
+equilibrium: its area divided by the area of the maze.
+```
 
 (periodic-gyroid-gallery)=
 ### Periodic fractional heat flow from a gyroid field

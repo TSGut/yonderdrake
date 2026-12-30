@@ -79,7 +79,7 @@ mesh that the operator requires.
 ```
 
 The {ref}`maze gallery experiment <fractional-maze-gallery>` compares the
-classical, spectral, and zero-exterior Riesz operators on one domain.
+classical, spectral, and regional operators on one domain.
 
 ## Spectral, Dirichlet or Neumann
 
@@ -181,9 +181,8 @@ In 3D, follow these rules:
   cost of one kernel evaluation.
 - Refine `compression_tolerance` separately from `target_quadrature_degree`.
 
-The {ref}`Koch snowflake <fractional-snowflake-gallery>` and
-{ref}`maze <fractional-maze-gallery>` gallery experiments compare this
-operator with the classical and spectral operators.
+The {ref}`Koch snowflake gallery experiment <fractional-snowflake-gallery>`
+compares this operator with the classical and spectral operators.
 
 ## Regional, Neumann or Dirichlet
 
@@ -208,6 +207,9 @@ The operator has these requirements:
 - The spaces and meshes are those of the Riesz operator.
 - `bcs` are optional at every order. Homogeneous Dirichlet `bcs` on the whole
   boundary select the realization on functions of zero trace.
+
+The {ref}`maze gallery experiment <fractional-maze-gallery>` compares this
+operator with the classical and spectral Neumann operators.
 
 ## Periodic Fourier
 
