@@ -119,7 +119,7 @@ def test_public_tetrahedron_action_matches_the_stored_values() -> None:
         assert batch[0] == actual
 
 
-def _order_tolerance(name: str, edge_evaluation: str) -> float:
+def _order_tolerance(degree: str, name: str, edge_evaluation: str) -> float:
     close = name.startswith(("near_interior_face", "above_face", "near_edge"))
     if close:
         return 5.0e-12
@@ -128,8 +128,12 @@ def _order_tolerance(name: str, edge_evaluation: str) -> float:
         # Appell and elementary values by 1 - 2s: measured 2e-11 on macOS.
         return 1.0e-9
     if name == "far_exterior":
-        # Nine diameters away the faces cancel about 1e5-fold.
-        return 1.0e-5 if edge_evaluation == "appell" else 1.0e-7
+        # Nine diameters away the faces cancel. For degree two this amplifies
+        # the error of the Appell values (tolerance 2e-13) up to 3e8-fold, to
+        # 6e-5: measured 4e-7 on macOS and 1.2e-5 on Linux.
+        if edge_evaluation == "appell":
+            return 2.0e-4 if degree == "2" else 1.0e-5
+        return 1.0e-7
     # Measured 1e-9 with the Appell values of macOS and 1e-11 without them.
     return 5.0e-8 if edge_evaluation == "appell" else 1.0e-9
 
@@ -161,7 +165,7 @@ def test_tetrahedron_actions_match_the_formula_through_half_order(
             edge_evaluation=edge_evaluation,
         )[0, 0]
         assert actual == pytest.approx(
-            float(value), rel=_order_tolerance(name, edge_evaluation)
+            float(value), rel=_order_tolerance(degree, name, edge_evaluation)
         ), key
         checked += 1
     assert checked == 13 * 16
