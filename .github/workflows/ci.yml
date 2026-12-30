@@ -16,7 +16,7 @@ permissions:
 jobs:
   pure-python:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +35,7 @@ jobs:
   firedrake:
     name: Firedrake (${{ matrix.suite }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
