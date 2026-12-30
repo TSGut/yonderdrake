@@ -552,7 +552,7 @@ class DistributedPeriodicFourierBackend:
             tail_squared = np.zeros(1, dtype=np.float64)
         else:
             tail_grids = np.meshgrid(*frequencies[1:], indexing="ij")
-            tail_squared = sum(grid**2 for grid in tail_grids).reshape(-1)
+            tail_squared = np.sum(np.square(tail_grids), axis=0).reshape(-1)
         local_tail = tail_squared[self._column_start : self._column_end]
         multiplier = (
             first_squared[:, np.newaxis] + local_tail[np.newaxis, :]
