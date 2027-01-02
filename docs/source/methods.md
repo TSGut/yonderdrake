@@ -7,8 +7,8 @@ Choose the row that matches the problem.
 
 | Situation | Use | Why | Restriction |
 | --- | --- | --- | --- |
-| Default, with variable or uniform `dt` | `BirkSong(48)` | Storage is fixed at one field per mode. | Check the mode count: rerun with 24 and 96 modes and compare. |
-| Known time range, few modes | `Cayley(n, t_final=..., min_step=...)` | The representation fits its rates to the declared time range. | Declare the smallest step and the final time. |
+| Default, with variable or uniform `dt` | `BirkSong(48)` | Storage is fixed at one field per mode. | Check the mode count: rerun with 24 and 96 modes and compare. For a run far shorter or longer than one time unit, set `rate_scale` ({ref}`time-units`). |
+| Known time range, few modes | `Cayley(n, t_final=..., min_step=...)` | The representation fits its rates to the declared time range, in any unit of time. | Declare the smallest step and the final time. |
 | Known time range and kernel tolerance | `SumOfExponentials(target_error=..., t_final=..., min_step=...)` | The representation derives its mode count from the tolerance. | A step below `min_step` or an advance past `t_final` raises an error. |
 | Reference solution, or few steps | `FullHistory()` | The method has no mode count to tune and accepts variable `dt`. | Storage grows by one field per step. |
 | Uniform `dt`, second order | `LubichCQ()` | BDF2 convolution quadrature. | Storage grows by one field per step. |

@@ -139,7 +139,7 @@ one. Refine one at a time:
 
 | Symptom | Control | Remark |
 | --- | --- | --- |
-| Memory poorly resolved | mode count, `rate_scale` | independent of `dt` |
+| Memory poorly resolved | mode count, `rate_scale` | independent of `dt`; depends on the time unit ({ref}`time-units`) |
 | Time discretization | `dt` | independent of mode count |
 | Spatial discretization | mesh | refine last |
 | Spectral quadrature | `sinc_truncation_target` | controls the sinc model error only, not the FE error |

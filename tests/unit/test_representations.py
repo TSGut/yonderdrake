@@ -237,6 +237,41 @@ def test_declared_range_beats_the_fixed_power_when_it_is_wide() -> None:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("unit", [1.0e-6, 1.0e-3, 1.0e3, 1.0e6])
+def test_declared_range_does_not_depend_on_the_time_unit(unit: float) -> None:
+    # The same run of a thousand steps, written in another unit of time.
+    alpha, modes = 0.5, 48
+    reference = Cayley(modes, t_final=1.0, min_step=1.0e-3)
+    reference_error = _caputo_kernel_error(
+        reference.spectrum(alpha), alpha, 1.0e-3, 1.0
+    )
+    assert reference_error < 1.0e-7
+    scaled = Cayley(modes, t_final=unit, min_step=1.0e-3 * unit)
+    assert scaled.power == pytest.approx(reference.power, rel=1.0e-13)
+    scaled_error = _caputo_kernel_error(
+        scaled.spectrum(alpha), alpha, 1.0e-3 * unit, unit
+    )
+    assert scaled_error == pytest.approx(reference_error, rel=1.0e-5)
+
+
+@pytest.mark.unit
+def test_declared_range_centres_the_rates_on_the_time_window() -> None:
+    # The default multiplies the rates by the inverse of the geometric mean
+    # of the two times. An explicit rate_scale is taken as given.
+    assert Cayley(16, t_final=4.0, min_step=0.25).describe()["rate_scale"] == 1.0
+    assert Cayley(16, t_final=100.0, min_step=1.0).describe()["rate_scale"] == (
+        pytest.approx(0.1, rel=1.0e-15)
+    )
+    explicit = Cayley(16, t_final=100.0, min_step=1.0, rate_scale=2.5)
+    assert explicit.describe()["rate_scale"] == 2.5
+    assert explicit.spectrum(0.4).metadata["rate_scale"] == 2.5
+    assert Cayley(16, power=3.0).describe()["rate_scale"] == 1.0
+    tiny = Cayley(16, t_final=1.0e-180, min_step=1.0e-190)
+    assert tiny.describe()["rate_scale"] == pytest.approx(1.0e185, rel=1.0e-12)
+    assert np.all(np.isfinite(tiny.spectrum(0.5).rates))
+
+
+@pytest.mark.unit
 def test_cayley_rejects_ambiguous_or_incomplete_configuration() -> None:
     with pytest.raises(ValueError, match="either power or"):
         Cayley(16, power=3.0, t_final=1.0, min_step=1.0e-3)

@@ -66,7 +66,10 @@ keep every pressure field in `result.field_history`.
 The model has these controls:
 
 - `num_modes` is the mode count of the default `BirkSong` representation. Pass
-  another diffusive representation as `representation=`.
+  another diffusive representation as `representation=`. The default suits a
+  run whose length is of order one in the time unit of the model. For a
+  model in seconds with a run of microseconds, pass a representation with a
+  `rate_scale` ({ref}`time-units`).
 - `stiffness_theta` is the Newmark parameter $\beta$ of a model without PML,
   with $\gamma=1/2$. The default $\beta=0$ is the explicit central
   difference. The step limit applies to the product of `dt` and $\omega$, the

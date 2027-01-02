@@ -554,6 +554,8 @@ class YuanAgrawal:
     rate_scale : float, default 1.0
         A positive factor that multiplies every rate. The weights change with
         it, so the modes approximate the same kernel on a shifted rate range.
+        For a run far shorter or longer than one time unit, pass the inverse
+        of its length (:ref:`time-units`).
 
     Attributes
     ----------

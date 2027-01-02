@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
-from math import ceil, exp, isfinite, log2, log10, pi, sin
+from math import ceil, exp, isfinite, log2, log10, pi, sin, sqrt
 from types import MappingProxyType
 from typing import Any
 
@@ -983,12 +983,17 @@ class Cayley(_JacobiRepresentation):
         The exponent :math:`p`, finite and positive, and different from 1.
     t_final : float, optional
         The length of the time interval of the run. With ``min_step``, it
-        selects the exponent.
+        selects the exponent and the default of ``rate_scale``.
     min_step : float, optional
         The smallest timestep of the run, smaller than ``t_final``.
-    rate_scale : float, default 1.0
+    rate_scale : float, optional
         A positive factor that multiplies every rate. The weights change with
         it, so the modes approximate the same kernel on a shifted rate range.
+        With ``t_final`` and ``min_step``, the default is the inverse of their
+        geometric mean, which fits the rates to the declared times in every
+        unit of time. With ``power``, the default is 1; for a run far shorter
+        or longer than one time unit, pass the inverse of its length
+        (:ref:`time-units`).
 
     Attributes
     ----------
@@ -1037,14 +1042,16 @@ class Cayley(_JacobiRepresentation):
         power: float | None = None,
         t_final: float | None = None,
         min_step: float | None = None,
-        rate_scale: float = 1.0,
+        rate_scale: float | None = None,
     ) -> None:
         declared_range = t_final is not None or min_step is not None
         if power is not None and declared_range:
             raise ValueError("give either power or the t_final and min_step pair")
         if power is None and not declared_range:
             raise ValueError("Cayley requires power, or t_final together with min_step")
-        super().__init__(num_modes, rate_scale=rate_scale)
+        super().__init__(
+            num_modes, rate_scale=1.0 if rate_scale is None else rate_scale
+        )
         if declared_range:
             if t_final is None or min_step is None:
                 raise ValueError("t_final and min_step must be given together")
@@ -1053,6 +1060,12 @@ class Cayley(_JacobiRepresentation):
             if step >= final:
                 raise ValueError("min_step must be smaller than t_final")
             self._power = _cayley_power_for_range(final, step, self.num_modes)
+            if rate_scale is None:
+                # The map is symmetric about the rate one, and the times of
+                # the run ask for the rates from 1 / t_final to 1 / min_step.
+                # Their geometric mean puts the two windows on each other,
+                # whatever the unit of time.
+                self._rate_scale = 1.0 / (sqrt(step) * sqrt(final))
         else:
             chosen = _positive_finite(power, "power")
             if chosen == _CAYLEY_DEGENERATE_POWER:
@@ -1137,6 +1150,8 @@ class Jacobi(_JacobiRepresentation):
     rate_scale : float, default 1.0
         A positive factor that multiplies every rate. The weights change with
         it, so the modes approximate the same kernel on a shifted rate range.
+        For a run far shorter or longer than one time unit, pass the inverse
+        of its length (:ref:`time-units`).
 
     Attributes
     ----------
@@ -1294,6 +1309,8 @@ class Diethelm2008(_JacobiRepresentation):
     rate_scale : float, default 1.0
         A positive factor that multiplies every rate. The weights change with
         it, so the modes approximate the same kernel on a shifted rate range.
+        For a run far shorter or longer than one time unit, pass the inverse
+        of its length (:ref:`time-units`).
 
     Attributes
     ----------
@@ -1352,6 +1369,8 @@ class BirkSong(_JacobiRepresentation):
     rate_scale : float, default 1.0
         A positive factor that multiplies every rate. The weights change with
         it, so the modes approximate the same kernel on a shifted rate range.
+        For a run far shorter or longer than one time unit, pass the inverse
+        of its length (:ref:`time-units`).
 
     Attributes
     ----------

@@ -60,7 +60,7 @@ larger $p$ reaches further and resolves each decade less finely. The best $p$
 follows the width of the rate window and depends only weakly on $\alpha$.
 
 - `Cayley(n, t_final=..., min_step=...)` sizes the exponent from that declared
-  time range.
+  time range, and centres the rates on it ({ref}`time-units`).
 - `Cayley(n, power=p)` sets the exponent directly. `power=1` is rejected,
   because it puts the Jacobi exponents on the degenerate $\alpha+\beta=-1$
   recurrence.
@@ -172,10 +172,49 @@ as $O(m^{\alpha-1})$. The rotation is undamped, so old error does not decay
 over a long run. The Caputo-Wismer application accepts positive-rate
 representations only.
 
+(time-units)=
+## Time units
+
+The rates of a representation with a `rate_scale` are fixed numbers, so its
+accuracy depends on the unit of time. The table gives the largest relative
+error of the kernel of `BirkSong(48)` over a run of 1000 steps and length
+$T$, for $\alpha=0.5$:
+
+| Length $T$ of the run | Default | `rate_scale=1/T` |
+| --- | --- | --- |
+| $10^{-6}$ | $1.4\times10^{-1}$ | $2.3\times10^{-5}$ |
+| $10^{-3}$ | $8.8\times10^{-3}$ | $2.3\times10^{-5}$ |
+| $1$ | $2.3\times10^{-5}$ | $2.3\times10^{-5}$ |
+| $10^{3}$ | $1.3\times10^{-7}$ | $2.3\times10^{-5}$ |
+| $10^{6}$ | $8.5\times10^{-4}$ | $2.3\times10^{-5}$ |
+
+A run of a microsecond in seconds has a poorly resolved memory with the
+default, and more modes are a costly remedy. Multiplying every rate by $c$
+is the same as measuring time in units of $1/c$, so `rate_scale=1/T` gives a
+run of any length the accuracy of a run of length one. Choose one of the
+two:
+
+- Write the problem in a time unit in which the run has a length of order
+  one.
+- Keep the units and pass `rate_scale=1/T`, as in
+  `BirkSong(48, rate_scale=1.0e6)` for a run of a microsecond.
+
+`Cayley(n, t_final=..., min_step=...)` needs neither. It chooses its exponent
+from the ratio of the two times, and its default `rate_scale` is the inverse
+of their geometric mean, so the same run has the same accuracy in every unit
+of time. `Cayley(n, power=p)` declares no times and behaves like `BirkSong`.
+
+`SumOfExponentials` places its rates on the declared interval and takes no
+`rate_scale`. Its `target_error` is an absolute error of the kernel
+$t^{-1-\alpha}$, which is large at small times. The same `target_error` is
+therefore a tighter request in a smaller time unit, and `spectrum(alpha)`
+raises `ValueError` if the construction cannot meet it.
+
 ## Refining a representation
 
 For the fixed-count positive-rate representations, the mode count and
 `rate_scale` are quadrature parameters of the memory integral. They are
 independent of the time grid. A smaller `dt` does not improve a badly
-resolved spectrum, and more memory modes do not fix a coarse timestep. Refine
-one control at a time, as in {doc}`../examples/refining`.
+resolved spectrum, and more memory modes do not fix a coarse timestep. Set
+`rate_scale` from the length of the run first ({ref}`time-units`), then
+refine one control at a time, as in {doc}`../examples/refining`.
