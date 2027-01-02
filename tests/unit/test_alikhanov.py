@@ -7,7 +7,10 @@ import numpy as np
 import pytest
 
 from yonderdrake import AlikhanovL21Sigma
-from yonderdrake.time.full_history import _alikhanov_increment_weights
+from yonderdrake.time.full_history import (
+    _alikhanov_coefficients,
+    _alikhanov_increment_weights,
+)
 from yonderdrake.time.representations import (
     validate_checkpoint_representation,
 )
@@ -70,3 +73,24 @@ def test_alikhanov_metadata_round_trip() -> None:
 def test_alikhanov_step_must_be_positive() -> None:
     with pytest.raises(ValueError, match="positive"):
         _alikhanov_increment_weights(0.5, 0)
+
+
+@pytest.mark.unit
+def test_alikhanov_weights_do_not_depend_on_the_order_of_the_steps() -> None:
+    # A restarted run asks for a late step first. It must read the same
+    # bits as a run that reached that step from the start.
+    alpha = 0.7
+    _alikhanov_coefficients.cache_clear()
+    late_first = _alikhanov_increment_weights(alpha, 3000).copy()
+    _alikhanov_coefficients.cache_clear()
+    for step in (1, 2, 1024, 1025, 1500):
+        _alikhanov_increment_weights(alpha, step)
+    np.testing.assert_array_equal(
+        _alikhanov_increment_weights(alpha, 3000),
+        late_first,
+    )
+    # Every step keeps the weights of the one before, apart from the oldest.
+    np.testing.assert_array_equal(
+        _alikhanov_increment_weights(alpha, 2999)[1:],
+        late_first[2:],
+    )

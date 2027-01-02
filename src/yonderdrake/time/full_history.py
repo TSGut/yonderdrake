@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from functools import cache
+from functools import cache, lru_cache
 from math import fsum, gamma, isclose, isfinite
 from typing import Any
 
@@ -182,32 +182,75 @@ def _alikhanov_b_coefficient(alpha: float, lag: int) -> float:
     return float(center**first_power * scaled)
 
 
+_ALIKHANOV_BLOCK = 1024
+
+
+class _AlikhanovCoefficients:
+    """The L2-1-sigma coefficients ``a`` and ``b`` of one order, by lag.
+
+    The coefficients depend on the lag only, so every step of a run reads the
+    same table. The table grows by whole blocks of lags. An entry then comes
+    from the same array operation whichever step asks for it first, and a
+    restarted run reads the same bits as an uninterrupted one.
+    """
+
+    def __init__(self, alpha: float) -> None:
+        self.alpha = alpha
+        self.a = np.empty(0, dtype=np.float64)
+        self.b = np.empty(0, dtype=np.float64)
+
+    def reserve(self, count: int) -> None:
+        """Hold the coefficients of the lags 0 through ``count - 1``."""
+        alpha = self.alpha
+        sigma = 1.0 - 0.5 * alpha
+        power = 1.0 - alpha
+        a_blocks = [self.a]
+        b_blocks = [self.b]
+        for start in range(self.a.size, count, _ALIKHANOV_BLOCK):
+            lags = np.arange(start, start + _ALIKHANOV_BLOCK, dtype=np.float64)
+            # Lag zero has its own formula, so the first block starts at one.
+            first = 1 if start == 0 else 0
+            upper = lags[first:] + sigma
+            lower = lags[first:] - 1.0 + sigma
+            a = np.empty(_ALIKHANOV_BLOCK, dtype=np.float64)
+            b = np.zeros(_ALIKHANOV_BLOCK, dtype=np.float64)
+            if start == 0:
+                a[0] = sigma**power
+            a[first:] = np.power(upper, power) * (
+                -np.expm1(power * np.log(lower / upper))
+            )
+            b[first:] = [
+                _alikhanov_b_coefficient(alpha, lag)
+                for lag in range(start + first, start + _ALIKHANOV_BLOCK)
+            ]
+            a_blocks.append(a)
+            b_blocks.append(b)
+        if len(a_blocks) > 1:
+            self.a = np.concatenate(a_blocks)
+            self.b = np.concatenate(b_blocks)
+
+
+@lru_cache(maxsize=16)
+def _alikhanov_coefficients(alpha: float) -> _AlikhanovCoefficients:
+    return _AlikhanovCoefficients(alpha)
+
+
 def _alikhanov_increment_weights(alpha: float, step: int) -> np.ndarray:
     """Return L2-1-sigma weights ordered from oldest to current increment."""
     if step < 1:
         raise ValueError("step must be positive")
-    sigma = 1.0 - 0.5 * alpha
     level = step - 1
+    coefficients = _alikhanov_coefficients(float(alpha))
+    coefficients.reserve(level + 1)
+    a = coefficients.a
+    b = coefficients.b
     if level == 0:
-        return np.asarray([sigma ** (1.0 - alpha)], dtype=np.float64)
-
-    lags = np.arange(level + 1, dtype=np.float64)
-    a = np.empty(level + 1, dtype=np.float64)
-    a[0] = sigma ** (1.0 - alpha)
-    upper = lags[1:] + sigma
-    lower = lags[1:] - 1.0 + sigma
-    power = 1.0 - alpha
-    a[1:] = np.power(upper, power) * (-np.expm1(power * np.log(lower / upper)))
-    b = np.zeros(level + 1, dtype=np.float64)
-    b[1:] = np.asarray(
-        [_alikhanov_b_coefficient(alpha, lag) for lag in range(1, level + 1)],
-        dtype=np.float64,
-    )
+        return np.asarray([a[0]], dtype=np.float64)
 
     by_lag = np.empty(level + 1, dtype=np.float64)
     by_lag[0] = a[0] + b[1]
     if level > 1:
-        by_lag[1:level] = a[1:level] + b[2:] - b[1:level]
+        by_lag[1:level] = a[1:level] + b[2 : level + 1] - b[1:level]
     by_lag[level] = a[level] - b[level]
     return by_lag[::-1]
 
