@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-MPI = pytest.importorskip("mpi4py").MPI
+MPI = pytest.importorskip("mpi4py.MPI")
 
 from tests.unit.test_riesz_hmatrix import structured_unit_square  # noqa: E402
 

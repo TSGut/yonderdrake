@@ -369,13 +369,13 @@ def test_checkpoint_rejects_incompatible_spectrum_before_mutation() -> None:
     committed = other_u.copy(deepcopy=True)
     with pytest.raises(ValueError, match="representation"):
         other.restore_checkpoint(checkpoint)
-    assert fd.norm(other_u - committed) == 0.0
+    np.testing.assert_array_equal(other_u.dat.data_ro, committed.dat.data_ro)
 
     scaled_u, _, _, scaled = make_scalar_problem(BirkSong(12, rate_scale=2.0))
     scaled_committed = scaled_u.copy(deepcopy=True)
     with pytest.raises(ValueError, match="representation"):
         scaled.restore_checkpoint(checkpoint)
-    assert fd.norm(scaled_u - scaled_committed) == 0.0
+    np.testing.assert_array_equal(scaled_u.dat.data_ro, scaled_committed.dat.data_ro)
 
     linear_u, _, _, linear = make_scalar_problem(
         BirkSong(12),
@@ -384,20 +384,20 @@ def test_checkpoint_rejects_incompatible_spectrum_before_mutation() -> None:
     linear_committed = linear_u.copy(deepcopy=True)
     with pytest.raises(ValueError, match="formulation"):
         linear.restore_checkpoint(checkpoint)
-    assert fd.norm(linear_u - linear_committed) == 0.0
+    np.testing.assert_array_equal(linear_u.dat.data_ro, linear_committed.dat.data_ro)
 
     malformed = copy.deepcopy(checkpoint)
     malformed["lower_limit"] = float("nan")
     original = u.copy(deepcopy=True)
     with pytest.raises(ValueError, match="times must be finite"):
         stepper.restore_checkpoint(malformed)
-    assert fd.norm(u - original) == 0.0
+    np.testing.assert_array_equal(u.dat.data_ro, original.dat.data_ro)
 
     malformed_stats = copy.deepcopy(checkpoint)
     malformed_stats["stats"]["solves"] = "not-an-integer"
     with pytest.raises(ValueError, match="solver statistics"):
         stepper.restore_checkpoint(malformed_stats)
-    assert fd.norm(u - original) == 0.0
+    np.testing.assert_array_equal(u.dat.data_ro, original.dat.data_ro)
 
 
 @pytest.mark.verification
@@ -423,13 +423,13 @@ def test_failed_solve_does_not_commit_state() -> None:
     committed_modes = stepper.history
     with pytest.raises(fd.ConvergenceError):
         stepper.advance()
-    assert fd.norm(u - committed_u) == 0.0
+    np.testing.assert_array_equal(u.dat.data_ro, committed_u.dat.data_ro)
     for current, committed in zip(
         stepper.history,
         committed_modes,
         strict=True,
     ):
-        assert fd.norm(current - committed) == 0.0
+        np.testing.assert_array_equal(current.dat.data_ro, committed.dat.data_ro)
     assert stepper.solver_stats()["failures"] == 1
 
 

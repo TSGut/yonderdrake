@@ -208,7 +208,7 @@ def test_auxiliary_checkpoint_rejects_incompatible_spectrum() -> None:
     with pytest.raises(ValueError, match="representation"):
         target.restore_checkpoint(checkpoint)
 
-    assert fd.norm(target_u - committed) == 0.0
+    np.testing.assert_array_equal(target_u.dat.data_ro, committed.dat.data_ro)
 
 
 def auxiliary_power_value(scheme: str, step_size: float) -> float:

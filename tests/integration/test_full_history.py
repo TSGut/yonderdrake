@@ -442,7 +442,7 @@ def test_lubich_cq_rejects_variable_steps_without_committing() -> None:
     dt.assign(0.05)
     with pytest.raises(ValueError, match="uniform"):
         stepper.advance()
-    assert fd.norm(u - committed) == 0.0
+    np.testing.assert_array_equal(u.dat.data_ro, committed.dat.data_ro)
     assert len(stepper.history) == 1
 
 
@@ -797,7 +797,7 @@ def test_direct_methods_reset_and_reject_nonuniform_checkpoints() -> None:
         malformed["u"] = [42.0 for _ in malformed["u"]]
         with pytest.raises(ValueError, match="not uniform"):
             stepper.restore_checkpoint(malformed)
-        assert fd.norm(u - committed_u) == 0.0
+        np.testing.assert_array_equal(u.dat.data_ro, committed_u.dat.data_ro)
         assert float(time) == pytest.approx(0.1)
         assert stepper.checkpoint_state() == committed
         stepper.advance()
@@ -855,7 +855,7 @@ def test_lubich_cq_riemann_liouville_trace_and_fast_cq_rollback() -> None:
     fast._solver = FailingSolver()
     with pytest.raises(RuntimeError, match="deliberate"):
         fast.advance()
-    assert fd.norm(fast_u - committed) == 0.0
+    np.testing.assert_array_equal(fast_u.dat.data_ro, committed.dat.data_ro)
     assert fast.solver_stats()["failures"] == 1
 
 
@@ -1014,7 +1014,7 @@ def test_failure_and_time_validation_do_not_append_history() -> None:
     committed = u.copy(deepcopy=True)
     with pytest.raises(fd.ConvergenceError):
         stepper.advance()
-    assert fd.norm(u - committed) == 0.0
+    np.testing.assert_array_equal(u.dat.data_ro, committed.dat.data_ro)
     assert stepper.history == ()
 
     _, valid_time, _, valid = make_relaxation(fd.UnitIntervalMesh(1))

@@ -325,7 +325,7 @@ def test_initial_state_reset_and_jacobian_invalidation(
         initial_value=9.0,
         u0=initial,
     )
-    assert fd.norm(u - initial) == 0.0
+    np.testing.assert_array_equal(u.dat.data_ro, initial.dat.data_ro)
     assert stepper.transformed_residual is not None
     if isinstance(formulation, AuxiliaryODE):
         assert len(stepper.mode_residuals) == 2
@@ -526,7 +526,7 @@ def test_initial_checkpoint_state_roundtrips(
         initial_value=9.0,
     )
     target.restore_checkpoint(source.checkpoint_state())
-    assert fd.norm(target_u - source_u) == 0.0
+    np.testing.assert_array_equal(target_u.dat.data_ro, source_u.dat.data_ro)
     assert target.solver_stats()["last_step_size"] is None
 
 
@@ -595,10 +595,10 @@ def test_plain_number_time_is_rejected_before_restore_or_reset_mutates(
     before = u.copy(deepcopy=True)
     with pytest.raises(TypeError, match="Firedrake Constant"):
         stepper.restore_checkpoint(source.checkpoint_state())
-    assert fd.norm(u - before) == 0.0
+    np.testing.assert_array_equal(u.dat.data_ro, before.dat.data_ro)
     with pytest.raises(TypeError, match="Firedrake Constant"):
         stepper.reset(fd.Function(space).assign(1.0), t0=0.5)
-    assert fd.norm(u - before) == 0.0
+    np.testing.assert_array_equal(u.dat.data_ro, before.dat.data_ro)
     # Resetting without a new time still works with plain numbers.
     stepper.reset(fd.Function(space).assign(1.0))
     assert float(u.dat.data_ro[0]) == 1.0
@@ -658,7 +658,7 @@ def test_direct_method_checkpoints_roundtrip_before_first_step(
         initial_value=9.0,
     )
     target.restore_checkpoint(source.checkpoint_state())
-    assert fd.norm(target_u - source_u) == 0.0
+    np.testing.assert_array_equal(target_u.dat.data_ro, source_u.dat.data_ro)
     assert target.solver_stats()["last_step_size"] is None
 
     for _ in range(2):
@@ -666,11 +666,11 @@ def test_direct_method_checkpoints_roundtrip_before_first_step(
         source_time.assign(source_time + source_dt)
     source.reset(fd.Constant(3.0), t0=0.0)
     target.restore_checkpoint(source.checkpoint_state())
-    assert fd.norm(target_u - source_u) == 0.0
+    np.testing.assert_array_equal(target_u.dat.data_ro, source_u.dat.data_ro)
     assert target.solver_stats()["solves"] == 0
     source.advance()
     target.advance()
-    assert fd.norm(target_u - source_u) == 0.0
+    np.testing.assert_array_equal(target_u.dat.data_ro, source_u.dat.data_ro)
 
 
 @pytest.mark.verification
@@ -697,14 +697,14 @@ def test_auxiliary_failed_solve_restores_physical_and_mode_state() -> None:
     with pytest.raises(fd.ConvergenceError):
         stepper.advance()
 
-    assert fd.norm(u - committed) == 0.0
+    np.testing.assert_array_equal(u.dat.data_ro, committed.dat.data_ro)
     assert stepper.solver_stats()["failures"] == 1
     for observed, expected in zip(
         stepper.history,
         committed_history,
         strict=True,
     ):
-        assert fd.norm(observed - expected) == 0.0
+        np.testing.assert_array_equal(observed.dat.data_ro, expected.dat.data_ro)
 
 
 TERM_VALUE_VARIANTS = [

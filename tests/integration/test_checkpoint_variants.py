@@ -121,13 +121,13 @@ def assert_restore_rejected_without_mutation(
         replace_state_value(malformed, path, value)
         with pytest.raises(ValueError, match=error):
             stepper.restore_checkpoint(malformed)
-        assert fd.norm(stepper.u - committed) == 0.0
+        np.testing.assert_array_equal(stepper.u.dat.data_ro, committed.dat.data_ro)
         for observed, expected in zip(
             stepper.history,
             committed_history,
             strict=True,
         ):
-            assert fd.norm(observed - expected) == 0.0
+            np.testing.assert_array_equal(observed.dat.data_ro, expected.dat.data_ro)
 
 
 def formulation_variant(formulation) -> str:
@@ -315,7 +315,7 @@ def test_checkpoint_file_rejects_incompatible_time_configuration(
         committed = target_u.copy(deepcopy=True)
         with pytest.raises(ValueError, match=error):
             target.load_checkpoint(checkpoint)
-        assert fd.norm(target_u - committed) == 0.0
+        np.testing.assert_array_equal(target_u.dat.data_ro, committed.dat.data_ro)
 
 
 def make_multi_order_stepper(mesh, representation, *, initial_value: float):
