@@ -438,14 +438,25 @@ class HierarchicalRieszBackend:
                 )
                 rank = int(left.shape[1])
                 self._far_field_ranks.append(rank)
-                blocks.append(
-                    LowRankBlock(
-                        row_cluster.indices,
-                        column_cluster.indices,
-                        left,
-                        right,
+                if left.size + right.size < left.shape[0] * right.shape[0]:
+                    blocks.append(
+                        LowRankBlock(
+                            row_cluster.indices,
+                            column_cluster.indices,
+                            left,
+                            right,
+                        )
                     )
-                )
+                else:
+                    # The factors of a small block hold at least as many
+                    # numbers as the block, so their product is kept.
+                    blocks.append(
+                        DenseBlock(
+                            row_cluster.indices,
+                            column_cluster.indices,
+                            left @ right.T,
+                        )
+                    )
                 self._admissible_blocks += 1
                 return
             if row_cluster.is_leaf and column_cluster.is_leaf:

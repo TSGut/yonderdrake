@@ -122,6 +122,42 @@ def quadratic_tetrahedral_mesh(
     return np.asarray(dof_coordinates), np.asarray(cell_dofs, dtype=np.int64)
 
 
+@pytest.mark.unit
+def test_hmatrix_never_stores_more_than_the_dense_matrix() -> None:
+    # On a mesh this small the factors of most far blocks hold more numbers
+    # than the blocks themselves.
+    coordinates, cells = structured_unit_square(8)
+    mesh = RieszMeshData.build(coordinates, cells)
+    quadrature = triangle_quadrature(2)
+    tolerance = 1.0e-4
+    hierarchical = HierarchicalRieszBackend(
+        mesh,
+        0.3,
+        quadrature,
+        compression_tolerance=tolerance,
+        leaf_size=8,
+    )
+    blocks = hierarchical.build()
+    for block in blocks:
+        assert block.stored_entries <= block.rows.size * block.columns.size
+    diagnostics = hierarchical.diagnostics()
+    assert diagnostics["admissible_blocks"] > 0
+    assert diagnostics["stored_entries"] <= diagnostics["dense_entries"]
+    dense = DenseRieszBackend(mesh, 0.3, quadrature)
+    coefficients = np.random.default_rng(81).standard_normal(coordinates.shape[0])
+    assert (
+        relative_error(hierarchical.apply(coefficients), dense.apply(coefficients))
+        < 5.0 * tolerance
+    )
+    assert (
+        relative_error(
+            hierarchical.apply_transpose(coefficients),
+            dense.apply_transpose(coefficients),
+        )
+        < 5.0 * tolerance
+    )
+
+
 @pytest.mark.verification
 @pytest.mark.parametrize("order", [0.05, 0.45, 0.95])
 def test_hmatrix_matches_dense_across_fractional_orders(order: float) -> None:

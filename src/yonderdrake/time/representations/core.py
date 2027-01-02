@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
-from math import ceil, exp, isfinite, log2, log10, pi, sin, sqrt
+from math import ceil, expm1, isfinite, log2, log10, pi, sin, sqrt
 from types import MappingProxyType
 from typing import Any
 
@@ -561,8 +561,10 @@ class FastObliviousCQ:
         derivative[regular] = (
             1.0 / np.tan(theta[regular]) - theta[regular] / np.sin(theta[regular]) ** 2
         )
+        # expm1 keeps the crossing positive on the farthest levels, where
+        # 1 - exp(-growth / oldest) rounds to zero.
         crossing = min(
-            1.0 - exp(-_TALBOT_GROWTH / oldest),
+            -expm1(-_TALBOT_GROWTH / oldest),
             _TALBOT_POLE_FRACTION,
         )
         mu = crossing / step

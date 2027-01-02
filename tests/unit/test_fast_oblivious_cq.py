@@ -86,6 +86,15 @@ def test_talbot_contour_meets_target_on_every_level(
 
 
 @pytest.mark.unit
+def test_every_allowed_level_has_a_finite_contour() -> None:
+    representation = FastObliviousCQ(num_levels=60)
+    for level in range(representation.num_levels):
+        spectrum = representation.contour_spectrum(0.9, 2.0**-17, level)
+        assert np.all(np.abs(spectrum.rates) > 0.0)
+    _FastCQHistory(representation, 0.9, 2.0**-17, 1)
+
+
+@pytest.mark.unit
 def test_complex_contour_contract_preserves_conjugate_pairs() -> None:
     representation = FastObliviousCQ(num_levels=2)
     spectrum = representation.contour_spectrum(0.4, 0.1, 1)
