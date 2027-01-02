@@ -10,7 +10,11 @@ import pytest
 from scipy.special import roots_legendre
 
 from yonderdrake import SumOfExponentials
-from yonderdrake.time.coefficients import gauss_jacobi, recurrence_coefficients
+from yonderdrake.time.coefficients import (
+    gauss_jacobi,
+    recurrence_coefficients,
+    validate_recurrence_interval,
+)
 from yonderdrake.time.representations import (
     validate_checkpoint_representation,
 )
@@ -258,3 +262,25 @@ def test_sum_of_exponentials_rejects_an_interval_without_finite_rates(
     )
     with pytest.raises(ValueError, match="nonfinite exponential rates"):
         representation.spectrum(0.5)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("steps", [1002, 50_000, 1_000_000])
+def test_sum_of_exponentials_accepts_an_end_time_summed_step_by_step(
+    steps: int,
+) -> None:
+    # A caller that advances the time with t + dt rounds once per step. For
+    # these step counts the sum passes t_final by more than 64 rounding units.
+    step = 1.0 / steps
+    end = 0.0
+    for _ in range(steps):
+        end += step
+    assert end > 1.0 + 64.0 * np.finfo(np.float64).eps
+    spectrum = SumOfExponentials(
+        target_error=1.0e-5,
+        t_final=1.0,
+        min_step=step,
+    ).spectrum(0.5)
+    validate_recurrence_interval(spectrum, step, final_time=end)
+    with pytest.raises(ValueError, match="exceeds.*t_final"):
+        validate_recurrence_interval(spectrum, step, final_time=1.0 + step)

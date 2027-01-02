@@ -181,10 +181,17 @@ def validate_recurrence_interval(
         return
     minimum = float(metadata["min_step"])
     maximum = float(metadata["t_final"])
-    tolerance = 64.0 * float(np.finfo(np.float64).eps)
+    epsilon = float(np.finfo(np.float64).eps)
+    tolerance = 64.0 * epsilon
     if step_size < minimum * (1.0 - tolerance):
         raise ValueError("step_size is below the SumOfExponentials min_step")
-    if final_time is not None and final_time > maximum * (1.0 + tolerance):
+    # A caller that advances the time with t + dt rounds once per step, and a
+    # run on this interval takes at most t_final / min_step steps. The end
+    # time may pass t_final by that many roundings, but never by half of the
+    # smallest step.
+    most_steps = maximum / minimum
+    end_tolerance = min(tolerance + most_steps * epsilon, 0.5 / most_steps)
+    if final_time is not None and final_time > maximum * (1.0 + end_tolerance):
         raise ValueError("integration exceeds the SumOfExponentials t_final")
 
 
